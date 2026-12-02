@@ -84,6 +84,7 @@ export async function apply(ctx: Context, integration: {
   currentMain?: () => Promise<string | undefined>;
   isMain?: (sessionId: string) => boolean;
   deliverReply?: WakeDriverDeps["deliverReply"];
+  isInboxNotification?: WakeDriverDeps["isInboxNotification"];
   archived?: (sessionId: string) => boolean;
 } = {}): Promise<() => Promise<void>> {
   ctx.logger.info("dsh-proactive: applying (trace).");
@@ -172,6 +173,7 @@ export async function apply(ctx: Context, integration: {
     store,
     config,
     deliverReply: integration.deliverReply,
+    isInboxNotification: integration.isInboxNotification,
     log: (level, message) => ctx.logger[level](message)
   });
 

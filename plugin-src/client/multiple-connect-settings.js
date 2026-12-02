@@ -364,8 +364,8 @@ function WakeDeliverySettings({ rpc }) {
   const choiceLabel = (choice) => [choice.channel, choice.botId, choice.name || choice.conversationId].join(' · ');
   return h('form', { onSubmit: submit, className: 'dim-globalSection dim-connectForm', 'aria-busy': busy },
     h('p', { className: 'dim-connectHint' },
-      localizeText('主对话的闹钟回复可以自动发到一个内连私聊。自动选择仅在符合条件的私聊只有一个时发送。')),
-    status && field(localizeText('主动唤醒收件人'),
+      localizeText('闹钟、定时任务、重启恢复和外连提醒等触发的主对话回复，可以自动发到一个内连私聊。自动选择仅在符合条件的私聊只有一个时发送。')),
+    status && field(localizeText('主动投递收件人'),
       h('select', { value, disabled: busy, onChange: (event) => setValue(event.target.value) },
         h('option', { value: 'automatic' }, localizeText('自动选择唯一符合条件的私聊')),
         h('option', { value: 'disabled' }, localizeText('仅在 DSH 回复')),
@@ -417,7 +417,7 @@ export function MultipleConnectSettings({ rpc, openSession }) {
         button(label('创建主对话', 'Create main conversation'), () => void createMain(false), creatingMain || !workspace)),
     error && h('p', { role: 'alert' }, error),
     status?.main && h('button', { type: 'button', className: 'dim-deliveryButton', 'aria-expanded': showWakeDelivery,
-      onClick: () => setShowWakeDelivery((open) => !open) }, localizeText('主动唤醒投递设置')),
+      onClick: () => setShowWakeDelivery((open) => !open) }, localizeText('主动投递设置')),
     status?.main && showWakeDelivery && h(WakeDeliverySettings, { rpc }),
     status?.storage && h(StorageSettings, { storage: status.storage, save }),
     h(RoutingConnections, { status, save, rpc }));

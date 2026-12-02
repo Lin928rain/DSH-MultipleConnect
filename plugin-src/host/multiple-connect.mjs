@@ -10,6 +10,7 @@ import { resolveRpcAuthority } from './rpc-authority.mjs';
 import { ConnectStore } from './connect-store.mjs';
 import { InboxStorage, readInboxLayout } from './inbox-storage.mjs';
 import { createWakeDelivery } from './wake-delivery.mjs';
+import { installTriggeredReplyDelivery } from './triggered-reply-delivery.mjs';
 import { inboxAttachments, inboxReply } from '../../src/channels/shared/multiple-connect.mjs';
 
 export const CONNECT_RPC = '/dsh-multiple-connect';
@@ -220,6 +221,12 @@ export function createMultipleConnect(ctx, config, deliveryService, {
     instanceId = randomUUID();
     store.setState('instance', instanceId);
   }
+  const notificationPrefix = `multiple-connect-${instanceId}-`;
+  const isInboxNotification = (id) => typeof id === 'string' && id.startsWith(notificationPrefix)
+    && /^\d+$/u.test(id.slice(notificationPrefix.length));
+  const closeTriggeredDelivery = installTriggeredReplyDelivery(ctx, {
+    main, wakeDelivery, isInboxNotification, logger,
+  });
   let pending;
   let stopped = false;
 
@@ -240,7 +247,7 @@ export function createMultipleConnect(ctx, config, deliveryService, {
           botId: notice.botId, conversationId: notice.conversationId,
           ...(notice.chatId !== notice.conversationId ? { chatId: notice.chatId } : {}),
         }) : '';
-        await host.notify(entry, `multiple-connect-${instanceId}-${notice.id}`,
+        await host.notify(entry, notificationPrefix + notice.id,
           `[DSH-MultipleConnect] ${name}${origin} 收到 ${notice.count} 条新消息。`);
         store.finishNotification(notice.id);
       }
@@ -259,7 +266,7 @@ export function createMultipleConnect(ctx, config, deliveryService, {
   void kick();
 
   const api = {
-    main, store, storage, kick, wakeDelivery,
+    main, store, storage, kick, wakeDelivery, isInboxNotification,
     provider: (botId) => providers.get(botId),
     async listChats(botId, { before, query = '', kind = '' }) {
       const provider = providers.get(botId);
@@ -321,6 +328,7 @@ export function createMultipleConnect(ctx, config, deliveryService, {
       unbindDeliverySuggestions?.();
       clearInterval(timer);
       unwatch?.();
+      await closeTriggeredDelivery();
       await pending;
       await storage.close();
       store.close();

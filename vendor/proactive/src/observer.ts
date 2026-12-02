@@ -15,12 +15,14 @@
  */
 
 import { isRecord, type RunDecision } from "./domain.js";
-import { FRAMING_MARKER, PROACTIVE_SOURCE_KIND } from "./framing.js";
+import { FRAMING_MARKER } from "./framing.js";
+import { createTriggeredReply, extractTextBlocks, isProactiveSource, triggeredInput } from "../../../src/channels/shared/triggered-reply.mjs";
 
 /** The subset of a session event we inspect. */
 export interface MinimalEvent {
   type: string;
   data: Record<string, unknown>;
+  surfaceOp?: string;
 }
 
 export interface WakeAnalysis {
@@ -56,7 +58,6 @@ export interface WakeAnalysis {
  * other plugin's tools (no name matching, no coupling).
  */
 const PROACTIVE_RECLAIM_TOOL = "proactive_reclaim";
-const EXPLICIT_IM_TOOLS = new Set(["send_im", "no_reply", PROACTIVE_RECLAIM_TOOL, "proactive_silence"]);
 
 /** Per-field summary cap for the run history (reasoning + reply are stored truncated). */
 export const RUN_SUMMARY_MAX_LENGTH = 200;
@@ -67,26 +68,6 @@ export function truncateSummary(text: string): string {
   if (trimmed.length <= RUN_SUMMARY_MAX_LENGTH) return trimmed;
   // Code-point slicing: avoids splitting a surrogate pair (e.g. emoji) mid-way.
   return Array.from(trimmed).slice(0, RUN_SUMMARY_MAX_LENGTH).join("") + "…";
-}
-
-export function extractTextBlocks(data: Record<string, unknown>): string[] {
-  const blocks = Array.isArray(data["blocks"]) ? data["blocks"] : undefined;
-  if (blocks !== undefined) {
-    const texts: string[] = [];
-    for (const block of blocks) {
-      if (typeof block === "object" && block !== null && block["type"] === "text") {
-        const text = block["text"];
-        if (typeof text === "string" && text.trim().length > 0) texts.push(text);
-      }
-    }
-    return texts;
-  }
-  if (typeof data["text"] === "string" && data["text"].trim().length > 0) return [data["text"]];
-  const nested = data["message"];
-  if (isRecord(nested) && Array.isArray(nested["content"])) {
-    return extractTextBlocks({ blocks: nested["content"] as unknown[] });
-  }
-  return [];
 }
 
 /** Reasoning (thinking) block texts from one assistant/message event, same shapes as text. */
@@ -134,16 +115,12 @@ const FAILURE_KINDS = new Set(["error", "aborted", "max-tokens"]);
  * different marker) are never mistaken for a fresh framing.
  */
 export function isFramingNotice(event: MinimalEvent): boolean {
-  if (event.type !== "user/message") return false;
+  if (event.type !== "user/message" || (event.surfaceOp !== undefined && event.surfaceOp !== "append")) return false;
   const source = isRecord(event.data["source"]) ? event.data["source"] : undefined;
-  if (source === undefined) return false;
   // v4 producer-owned kind is the live spelling; the legacy v3 wrapper
   // ({kind:"plugin", plugin}) is still accepted so pre-migration logs and
   // replayed fixtures keep anchoring.
-  const ours = source["kind"] === PROACTIVE_SOURCE_KIND
-    || source["kind"] === "dsh-proactive"
-    || (source["kind"] === "plugin" && source["plugin"] === "dsh-proactive");
-  if (!ours) return false;
+  if (!isProactiveSource(source)) return false;
   const blocks = Array.isArray(event.data["content"]) ? event.data["content"] : [];
   const first = blocks[0];
   return isRecord(first) && first["type"] === "text" && typeof first["text"] === "string" && first["text"].startsWith(FRAMING_MARKER);
@@ -153,7 +130,9 @@ export function isFramingNotice(event: MinimalEvent): boolean {
  * Analyze the event slice that starts at startIndex (inclusive) and covers the
  * wake turn. Returns a stable decision with the budget delta applied.
  */
-export function analyzeWakeTurn(events: readonly MinimalEvent[], startIndex: number): WakeAnalysis {
+export function analyzeWakeTurn(
+  events: readonly MinimalEvent[], startIndex: number, isInboxNotification?: (id: unknown) => boolean,
+): WakeAnalysis {
   const slice = events.slice(startIndex);
   // Anchor on our framing notice when present: the wake turn is the turn that
   // CLAIMED the framing — its turn/start precedes the framing (the agent loop
@@ -179,26 +158,33 @@ export function analyzeWakeTurn(events: readonly MinimalEvent[], startIndex: num
   const textParts: string[] = [];
   const reasoningParts: string[] = [];
   const toolNames: string[] = [];
-  let deliveryParts: string[] = [];
-  let allowImDelivery = framingAt >= 0;
+  const reply = createTriggeredReply((event: MinimalEvent) => {
+    if (isFramingNotice(event)) return "trigger";
+    const origin = triggeredInput(event, isInboxNotification);
+    return origin === "trigger" || origin === "context" ? "context" : "interactive";
+  });
+  if (framingAt >= 0) {
+    // Input claimed before the alarm in this same turn can still own its reply.
+    const previousBoundary = slice.slice(0, framingAt).findLastIndex(
+      (event) => event.type === "turn/start" || event.type === "turn/end",
+    );
+    for (const event of slice.slice(previousBoundary + 1, framingAt)) reply.observe(event);
+  }
   let noReplyReason: string | undefined;
   let proactiveSilence = false;
   for (const event of turnSegment) {
+    reply.observe(event);
     if (event.type === "assistant/message") {
       const texts = extractTextBlocks(event.data);
       if (texts.length > 0) {
         hasText = true;
         textParts.push(...texts);
-        if (event.data["interrupted"] !== true) deliveryParts.push(...texts);
       }
       const reasoning = extractReasoningBlocks(event.data);
       if (reasoning.length > 0) reasoningParts.push(...reasoning);
     }
-    if (event.type === "user/message" && !isFramingNotice(event)) allowImDelivery = false;
     if (event.type === "tool/call" || event.type === "tool/code-dispatch-start") {
       const name = typeof event.data["name"] === "string" ? event.data["name"] : "";
-      deliveryParts = [];
-      if (EXPLICIT_IM_TOOLS.has(name)) allowImDelivery = false;
       if (name.length > 0 && event.type === "tool/call") toolNames.push(name);
       if (name === PROACTIVE_RECLAIM_TOOL) {
         proactiveSilence = true;
@@ -208,9 +194,7 @@ export function analyzeWakeTurn(events: readonly MinimalEvent[], startIndex: num
   }
   const turnEnded = turnEndIndex >= 0;
   const errorEnd = turnEnded && isErrorEnd(effective[turnEndIndex]?.data);
-  const reason = effective[turnEndIndex]?.data["reason"];
-  const completed = reason === "completed" || (isRecord(reason) && reason["kind"] === "completed");
-  const deliveryText = allowImDelivery && completed ? deliveryParts.join("\n\n").trim() : "";
+  const deliveryText = reply.text(effective[turnEndIndex]?.data["reason"]);
 
   let decision: RunDecision;
   let note: string | undefined;

@@ -48,7 +48,8 @@ const end = (kind) => ({ type: 'turn/end', data: { reason: { kind } } });
 test('a completed wake forwards the full final answer from its own framed turn', () => {
   const final = 'wake reply '.repeat(50).trim();
   const actual = analyzeWakeTurn([
-    start, wake, assistant('A pre-tool progress message'), tool('read'), assistant(final), end('completed'),
+    start, wake, { type: 'user/message', data: { source: { kind: 'runtime-context', form: 'snapshot' } } },
+    assistant('A pre-tool progress message'), tool('read'), assistant(final), end('completed'),
     start, user, assistant('A subsequent conversation'), end('completed'),
   ], 0);
   assert.equal(actual.decision, 'reply');
@@ -63,6 +64,14 @@ test('an explicit tool send, silence, failed or steered wake does not auto-forwa
   }
   assert.equal(analyzeWakeTurn([start, wake, assistant('Partial'), end('aborted')], 0).deliveryText, undefined);
   assert.equal(analyzeWakeTurn([start, user, assistant('Unrelated'), end('completed')], 0).deliveryText, undefined);
+  assert.equal(analyzeWakeTurn([start, user, wake, assistant('Mixed user reply'), end('completed')], 0).deliveryText, undefined);
+});
+
+test('an alarm sharing a turn with an inbox threshold is still eligible for one automatic delivery', () => {
+  const notice = { type: 'user/message', data: { source: { kind: 'user', rpcId: 'known-notice' } } };
+  const schedule = { type: 'user/message', data: { source: { kind: 'schedule' } } };
+  assert.equal(analyzeWakeTurn([start, schedule, wake, notice, assistant('Combined'), end('completed')],
+    0, (id) => id === 'known-notice').deliveryText, 'Combined');
 });
 
 test('the scheduler driver forwards one settled answer and records delivery failure without re-running the alarm', async () => {

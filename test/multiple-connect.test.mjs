@@ -214,6 +214,104 @@ test('main wake uses one permitted internal DM, with an optional fixed recipient
   } finally { await runtime.close(); }
 });
 
+test('automated main turns and inbox thresholds share the wake recipient and final-reply rules', async () => {
+  const store = new ConnectStore(':memory:');
+  const { host } = hostFixture();
+  const listeners = new Map();
+  const ctx = {
+    on(name, callback) {
+      listeners.set(name, callback);
+      return () => listeners.delete(name);
+    },
+  };
+  const sent = [];
+  const notices = [];
+  host.notify = async (entry, rpcId, text) => { notices.push({ ...entry, rpcId, text }); };
+  const service = createDeliveryService();
+  service.registerAdapter(createDeliveryAdapter({
+    channel: 'feishu',
+    workspaces: { has: (id) => id === 'lark', listBotIds: () => ['lark'], listDeliveryTargets: () => [] },
+    stateFor: () => ({ snapshot: () => ({ sessions: {} }) }),
+    coreController: { sendProactiveText: (botId, target, text) => sent.push([botId, target.route.openId, text]) },
+  }));
+  const runtime = createMultipleConnect(ctx, {}, service, { store, host, logger: { warn() {} } });
+  try {
+    const { sessionId } = await runtime.main.ensure();
+    const lark = runtime.connection('lark');
+    lark.bindInboxProvider({ allowsWakeRecipient: () => true });
+    store.configure('lark', configured({ mode: 'internal' }));
+    lark.receive({ ...sample(1), senderId: 'ou_other', conversationId: 'p2p:ou_other' });
+    lark.receive({ ...sample(2), senderId: 'ou_owner', conversationId: 'p2p:ou_owner' });
+    const { choices } = await runtime.wakeDelivery.status();
+    await runtime.wakeDelivery.configure({ mode: 'pinned', id: choices.find(({ conversationId }) => conversationId === 'p2p:ou_owner').id });
+
+    const external = runtime.connection('external');
+    store.configure('external', configured({ autoNotify: true, threshold: 2 }));
+    assert.equal(external.receive(sample(1)), 'external');
+    assert.equal(external.receive(sample(2)), 'notify');
+    await runtime.kick();
+    assert.equal(notices.length, 1);
+    const [notice] = notices;
+    assert.equal(notice.sessionId, sessionId);
+    assert.match(notice.text, /收到 2 条新消息/u);
+    assert.doesNotMatch(notice.text, /private content/u);
+
+    const user = (source, text = 'trigger', surfaceOp = 'append') => ({
+      type: 'user/message', surfaceOp, data: { source, content: [{ type: 'text', text }] },
+    });
+    const assistant = (text, flags) => ({
+      type: 'assistant/message', surfaceOp: 'append', data: { message: { content: [{ type: 'text', text }] }, ...flags },
+    });
+    const tool = (name, type = 'tool/call') => ({ type, data: { name } });
+    const finish = (id, events, reason = 'completed') => {
+      const log = [
+        { type: 'turn/start', data: { turn: 1 } },
+        ...events,
+        { type: 'turn/end', data: { turn: 1, reason: { kind: reason } } },
+      ].map((event, seq) => ({ ...event, seq }));
+      // Only the live end is published to this observer, even when it attached mid-turn.
+      const session = { id, snapshotEvents: (from, to) => log.slice(from, to) };
+      listeners.get('session/event')(session, log.at(-1));
+    };
+    const context = user({ kind: 'runtime-context' }, 'private snapshot');
+    const schedule = user({ kind: 'schedule' });
+    for (const [input, expected] of [
+      [schedule, 'schedule'],
+      [user({ kind: 'continuum', form: 'notice' }), 'restart'],
+      [user({ kind: 'user', rpcId: notice.rpcId }, notice.text), 'threshold'],
+      [user({ kind: 'goal' }), 'goal'],
+      [user({ kind: 'plugin:example', form: 'notice' }), 'other plugin'],
+    ]) {
+      finish(sessionId, [
+        input, context, ...Array.from({ length: 130 }, () => ({ type: 'step/start', data: { turn: 1 } })),
+        assistant('progress'), tool('read_im_messages'), assistant(expected),
+        assistant('interrupted output', { interrupted: true }),
+      ]);
+    }
+    finish(sessionId, [context, assistant('context only')]);
+    finish(sessionId, [user({ kind: 'schedule' }, '[SCHEDULE CHANGE]\nTask edited'), assistant('change notice')]);
+    finish(sessionId, [user({ kind: 'user', rpcId: 'desktop-request' }, notice.text), assistant('manual')]);
+    finish(sessionId, [user({ kind: 'user', rpcId: 'im-request' }), schedule, assistant('ordinary IM reply')]);
+    finish(sessionId, [schedule, user({ kind: 'user', rpcId: 'im-steer' }), assistant('steered')]);
+    finish(sessionId, [user({ kind: 'plugin:dsh-proactive', form: 'notice' }), assistant('handled by scheduler')]);
+    finish(sessionId, [user({ kind: 'goal' }, 'compacted input', 'replace'), assistant('history rewrite')]);
+    for (const instruction of [tool('send_im'), tool('send_im', 'tool/code-dispatch-start'), tool('no_reply'), tool('proactive_reclaim')]) {
+      finish(sessionId, [schedule, assistant('progress'), instruction, assistant('already handled')]);
+    }
+    finish(sessionId, [schedule, assistant('partial')], 'aborted');
+    finish('other-session', [schedule, assistant('private project')]);
+
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(sent, ['schedule', 'restart', 'threshold', 'goal', 'other plugin']
+      .map((text) => ['lark', 'ou_owner', text]));
+    await runtime.wakeDelivery.configure({ mode: 'disabled' });
+    finish(sessionId, [schedule, assistant('disabled')]);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(sent.length, 5);
+  } finally { await runtime.close(); }
+  assert.equal(listeners.size, 0);
+});
+
 test('legacy chats are discovered at upgrade and Telegram topics inherit the group configuration', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'multiple-connect-chat-migration-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -365,7 +463,7 @@ test('main conversation settings save a selected wake recipient', async (t) => {
   await act(async () => { renderer = create(React.createElement(MultipleConnectSettings, { rpc })); });
   t.after(() => act(() => renderer.unmount()));
   await act(async () => renderer.root.findAllByType('button')
-    .find(({ children }) => children.includes('主动唤醒投递设置')).props.onClick());
+    .find(({ children }) => children.includes('主动投递设置')).props.onClick());
   const select = renderer.root.findByType('select');
   assert.equal(select.props.value, 'automatic');
   await act(async () => select.props.onChange({ target: { value: recipient.id } }));

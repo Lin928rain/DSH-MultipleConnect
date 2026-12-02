@@ -102,7 +102,7 @@ export function createWakeDelivery({ store, main, deliveryService, providerFor, 
         return 'IM delivered (' + recipient.channel + ')';
       } catch (error) {
         const code = error?.code ?? 'delivery-failed';
-        logger.warn?.('[dsh-multiple-connect] proactive IM delivery failed:', recipient.channel, code);
+        logger.warn?.('[dsh-multiple-connect] automatic IM delivery failed:', recipient.channel, code);
         return 'IM delivery failed (' + recipient.channel + ': ' + code + ')';
       }
     },

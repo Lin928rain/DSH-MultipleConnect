@@ -190,6 +190,7 @@ export interface AgentHandleLike {
 
 export interface WakeDriverDeps {
   deliverReply?: (sessionId: string, text: string) => Promise<string | undefined>;
+  isInboxNotification?: (id: unknown) => boolean;
   agents: AgentsFacade;
   /** Persisted-session reader for forking from cold parents (optional: fork degrades to failed when absent). */
   sessionPersistence?: SessionInspectLike;
@@ -445,7 +446,9 @@ export class WakeDriver {
     }
     if (!claimed) return { outcome: "busy" };
     await agent.whenIdle();
-    const analysis = analyzeWakeTurn(sessionLogOf(agent.session) as unknown as MinimalEvent[], startIndex);
+    const analysis = analyzeWakeTurn(
+      sessionLogOf(agent.session) as unknown as MinimalEvent[], startIndex, this.deps.isInboxNotification,
+    );
     // Collapse the wake exchange off the model surface ONLY when the model
     // explicitly asserted the turn is reclaimable via proactive_reclaim (see
     // observer.ts compactable). Implicit silences, other tools' silences,
