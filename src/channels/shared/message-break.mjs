@@ -111,12 +111,15 @@ export function installMessageBreakTool(ctx, { registry = outboundArtifactRegist
  * @param {object} options
  * @param {function} options.sendSegment — async (text) => void; sends one segment
  * @param {object} [options.logger]
+ * @param {boolean} [options.suppressEmptyTail] When every delivered segment
+ *   covers the final answer, skip an extra closing message.
  */
-export function createMessageBreakHandler({ sendSegment, logger = console }) {
+export function createMessageBreakHandler({ sendSegment, logger = console, suppressEmptyTail = false }) {
   let sentText = '';
   let breakCount = 0;
   let breakerLogged = false;
   let emptyLogged = false;
+  let segmentFailed = false;
 
   return {
     async handleUpdate(update) {
@@ -141,6 +144,7 @@ export function createMessageBreakHandler({ sendSegment, logger = console }) {
         try {
           await sendSegment(text);
         } catch (error) {
+          segmentFailed = true;
           logger.warn?.(
             '[dsh-im] message_break send failed:',
             error?.message ?? error,
@@ -169,10 +173,11 @@ export function createMessageBreakHandler({ sendSegment, logger = console }) {
     remainingText(fullAnswer) {
       if (breakCount === 0) return fullAnswer;
       if (typeof fullAnswer !== 'string' || !fullAnswer) return '';
+      if (suppressEmptyTail && segmentFailed) return fullAnswer;
       if (sentText && fullAnswer.startsWith(sentText)) {
         const remaining = fullAnswer.substring(sentText.length);
         const trimmed = remaining.trim();
-        return trimmed || fullAnswer.trim() || fullAnswer;
+          return trimmed || (suppressEmptyTail ? '' : fullAnswer.trim() || fullAnswer);
       }
       // Prefix mismatch (canonical rewrite or breaker tripped) —
       // return the full answer as a safe fallback.
@@ -188,6 +193,7 @@ export function createMessageBreakHandler({ sendSegment, logger = console }) {
      */
     segmentsCover(fullAnswer) {
       if (breakCount === 0 || !sentText) return false;
+      if (suppressEmptyTail && segmentFailed) return false;
       if (typeof fullAnswer !== 'string' || !fullAnswer) return false;
       if (!fullAnswer.startsWith(sentText)) return false;
       return fullAnswer.substring(sentText.length).trim() === '';

@@ -5447,7 +5447,7 @@ export class FeishuHarnessBridge {
     return true;
   }
 
-  async #answerWithStepPush(event, key, message, { onAskComplete, preAskSignal = null } = {}) {
+  async #answerWithStepPush(event, key, message, { onAskComplete, preAskSignal, humanize }) {
     this.#beginImTurn(key);
     const chatId = event.message.chat_id;
     const messageId = event.message.message_id;
@@ -5490,8 +5490,10 @@ export class FeishuHarnessBridge {
     // post 模式维持逐条直推。先预建卡片状态，纯问答回合也能在收尾时开卡。
     // 飞书原生思考过程按 chat_id 创建，不会落进话题（#244）；话题内的回合改用
     // 实时过程卡（以 reply_in_thread 回复留在话题内），避免过程出现在话题外。
-    const separateAssistantMessages = this.#stepPushMode === FEISHU_STEP_PUSH_MODES.LIVE_COT_SEPARATE;
-    const wantsLiveCot = separateAssistantMessages || this.#stepPushMode === FEISHU_STEP_PUSH_MODES.LIVE_COT;
+    const legacySeparate = this.#stepPushMode === FEISHU_STEP_PUSH_MODES.LIVE_COT_SEPARATE;
+    const separateAssistantMessages = legacySeparate || humanize.separateAssistantMessages;
+    const splitOnMessageBreak = separateAssistantMessages ? humanize.messageBreak : this.#messageBreak;
+    const wantsLiveCot = legacySeparate || this.#stepPushMode === FEISHU_STEP_PUSH_MODES.LIVE_COT;
     const liveCotInTopic = wantsLiveCot && this.#replyInThreadFor(messageId);
     const liveCot = wantsLiveCot
       && !liveCotInTopic
@@ -5499,7 +5501,7 @@ export class FeishuHarnessBridge {
       && typeof this.#channel?.writeCotEvents === 'function'
       && typeof this.#channel?.completeCot === 'function';
     const streamingCard = this.#stepPushMode === FEISHU_STEP_PUSH_MODES.STREAMING_CARD
-      || liveCotInTopic || (separateAssistantMessages && !liveCot);
+      || liveCotInTopic || (wantsLiveCot && separateAssistantMessages && !liveCot);
     const cot = liveCot
       ? new FeishuLiveCot(this.#channel, chatId, {
           replyTo: messageId,
@@ -5550,7 +5552,7 @@ export class FeishuHarnessBridge {
     // Create a message_break handler for this turn. sendSegment sends each
     // segment as a 💬 step message. When message_break is on, assistant-message
     // updates are NOT buffered (the handler sends segments directly).
-    const messageBreakHandler = this.#messageBreak && !separateAssistantMessages
+    const messageBreakHandler = splitOnMessageBreak && !separateAssistantMessages
       ? createMessageBreakHandler({
         sendSegment: async (segmentText) => {
           await this.#sendStepMessage(
@@ -5634,7 +5636,7 @@ export class FeishuHarnessBridge {
           },
         } : {}),
         onUpdate: async (update) => {
-          if (separateAssistantMessages && update.type === 'message_break' && this.#messageBreak) {
+          if (separateAssistantMessages && update.type === 'message_break' && splitOnMessageBreak) {
             await postAssistantText(remainingAssistantText(update.text ?? '', assistantPostsAtLastBreak));
             assistantPostsAtLastBreak = postedAssistantText.length;
             pendingStep = null;
@@ -5900,7 +5902,7 @@ export class FeishuHarnessBridge {
       // 之后：直推路径同样获得拟人化阅读延迟，其图片 staging 经 preAskSignal
       // 保持可被取代。
       if (this.#stepPush && this.#channel?.stream) {
-        return this.#answerWithStepPush(event, key, message, { onAskComplete, preAskSignal });
+        return this.#answerWithStepPush(event, key, message, { onAskComplete, preAskSignal, humanize });
       }
       // Prompt construction stays inside the pre-ask window: interrupting the
       // image staging must supersede cleanly instead of producing a double

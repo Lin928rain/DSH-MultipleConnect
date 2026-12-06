@@ -25,6 +25,7 @@ test('normalizeHumanizeSettings fills the new defaults and repairs malformed val
   assert.deepEqual(normalized, {
     streaming: true,
     messageBreak: true,
+    separateAssistantMessages: false,
     busyMessageMode: 'steer',
     sendDelay: DEFAULT_SEND_DELAY_CONFIG,
     typingIndicator: DEFAULT_TYPING_INDICATOR,
@@ -56,6 +57,7 @@ test('validateHumanizeUpdate rejects malformed writes with typed errors', () => 
   const cases = [
     [{ streaming: 'yes' }, 'streaming', 'invalid-humanize-settings'],
     [{ messageBreak: 1 }, 'messageBreak', 'invalid-humanize-settings'],
+    [{ separateAssistantMessages: 1 }, 'separateAssistantMessages', 'invalid-humanize-settings'],
     [{ statusReaction: 'no' }, 'statusReaction', 'invalid-humanize-settings'],
     [{ replyQuote: 1 }, 'replyQuote', 'invalid-humanize-settings'],
     // The retired per-bot key name is now an unknown global setting.
@@ -146,11 +148,40 @@ test('humanize RPC set rejects malformed payloads and merges partial updates', a
   }
 });
 
+test('platform overrides survive reload and concurrent writes to the general settings', async () => {
+  const dir = await tempDir();
+  const path = join(dir, 'humanize.json');
+  try {
+    await writeFile(path, JSON.stringify({ separateAssistantMessages: false }));
+    const store = new HumanizeSettingsStore(path);
+    await store.load();
+    assert.equal(store.separateAssistantMessagesFor('feishu'), null);
+    await Promise.all([
+      store.update({ separateAssistantMessages: true }),
+      store.updateChannelSeparateAssistantMessages('feishu', false),
+      store.updateChannelSeparateAssistantMessages('telegram', true),
+    ]);
+    const reloaded = new HumanizeSettingsStore(path);
+    reloaded.loadSync();
+    assert.equal(reloaded.get().separateAssistantMessages, true);
+    assert.equal(reloaded.separateAssistantMessagesFor('feishu'), false);
+    assert.equal(reloaded.separateAssistantMessagesFor('telegram'), true);
+    await reloaded.updateChannelSeparateAssistantMessages('feishu', null);
+    const cleared = new HumanizeSettingsStore(path);
+    await cleared.load();
+    assert.equal(cleared.separateAssistantMessagesFor('feishu'), null);
+    assert.equal(cleared.separateAssistantMessagesFor('telegram'), true);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('resolveHumanizeSettings prefers the live provider and normalizes its output', () => {
   const resolved = resolveHumanizeSettings({ humanize: null, streaming: false, messageBreak: true });
   assert.deepEqual(resolved, {
     streaming: false,
     messageBreak: true,
+    separateAssistantMessages: false,
     busyMessageMode: 'steer',
     sendDelay: DEFAULT_SEND_DELAY_CONFIG,
     typingIndicator: DEFAULT_TYPING_INDICATOR,

@@ -78,6 +78,15 @@ export const HUMANIZE_FIELDS = Object.freeze([
     hint: 'AI 调用 message_break 工具在回复中插入断点，每个分段作为独立消息发送。与「流式回复」同时开启时，每段各自逐字流式，断点处定稿为一条消息。',
   },
   {
+    key: 'separateAssistantMessages',
+    kind: 'boolean',
+    control: 'switch',
+    default: false,
+    perBot: true,
+    label: '工具前的助手文字单独发送',
+    hint: '助手在调用工具前发出的文字会单独发送。飞书仍由该机器人的「任务过程展示」决定如何显示进度。',
+  },
+  {
     key: 'statusReaction',
     kind: 'boolean',
     control: 'switch',

@@ -165,6 +165,7 @@ export class MatrixRuntime {
   #state;
   #sidecar;
   #contextEnhancement;
+  #humanize;
   #accessPolicy;
   #status;
   #logger;
@@ -203,6 +204,7 @@ export class MatrixRuntime {
     state,
     sidecar,
     contextEnhancement,
+    humanize,
     accessPolicy,
     status = createMatrixRuntimeStatus(),
     logger = console,
@@ -242,6 +244,7 @@ export class MatrixRuntime {
     this.#state = state;
     this.#sidecar = sidecar;
     this.#contextEnhancement = contextEnhancement;
+    this.#humanize = humanize;
     this.#accessPolicy = accessPolicy;
     this.#status = status;
     this.#status.e2eeMode = this.#config.e2eeMode;
@@ -341,6 +344,9 @@ export class MatrixRuntime {
       harness: this.#harness,
       state: this.#state,
       contextEnhancement: this.#contextEnhancement,
+      humanize: { getSettings: () => ({
+        separateAssistantMessages: this.#humanize?.getSettings?.()?.separateAssistantMessages,
+      }) },
       accessPolicy: this.#accessPolicy,
       status: this.#status,
       logger: this.#logger,

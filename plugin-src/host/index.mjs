@@ -28,7 +28,7 @@ import { installInboxTools } from './inbox-tools.mjs';
 import { createSnowlumaManager } from './snowluma.mjs';
 import { join } from 'node:path';
 import { installSessionTitlePrefix } from './session-title-prefix.mjs';
-import { installHumanizeRpc } from './humanize-rpc.mjs';
+import { assistantMessageDefault, installHumanizeRpc } from './humanize-rpc.mjs';
 import { HUMANIZE_KEYS } from '../../src/channels/shared/humanize-settings.mjs';
 
 export const name = 'dsh-multiple-connect';
@@ -182,6 +182,7 @@ export function createImHostPlugin(internals = {}) {
       HUMANIZE_CONFIG_KEYS.map((key) => [key, config[key]]),
     );
     const humanizeSnapshot = humanizeStore ? humanizeStore.get() : {};
+    const humanizeConfig = config;
     const humanizeDefaults = (channelName) => {
       const live = humanizeStore ? humanizeStore.get() : {};
       const sub = config[channelName] ?? {};
@@ -189,6 +190,8 @@ export function createImHostPlugin(internals = {}) {
       for (const key of HUMANIZE_CONFIG_KEYS) {
         resolved[key] = sub[key] ?? explicitHumanize[key] ?? live[key];
       }
+      resolved.separateAssistantMessages = humanizeStore?.separateAssistantMessagesFor(channelName)
+        ?? assistantMessageDefault(humanizeConfig, channelName, live.separateAssistantMessages);
       return resolved;
     };
     config = {

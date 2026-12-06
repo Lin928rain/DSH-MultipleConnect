@@ -916,6 +916,7 @@ export class TextHarnessBridge {
       // with constructor fallback) — global/per-bot panel updates apply
       // from the next message without a restart.
       const humanize = this.#humanizeSettings();
+      const separateAssistantMessages = humanize.separateAssistantMessages;
       // progressStatus=false suppresses interim "processing…" placeholders
       // and tool/status progress edits. Declared here (before the pre-ask
       // try block) so the onUpdate closure below can read it.
@@ -924,7 +925,7 @@ export class TextHarnessBridge {
       // placeholder). When streaming is on as well, each message_break segment
       // streams in its own carrier and is finalized there (see sendSegment
       // below); turning off progressStatus therefore still streams the text.
-      const lazyStream = suppressProgress || humanize.messageBreak;
+      const lazyStream = suppressProgress || humanize.messageBreak || separateAssistantMessages;
       // Open a delivery carrier for the current segment. Called once before the
       // ask and again after every message_break rotation. A channel without a
       // stream carrier (or a failed open) leaves delivery to the final message.
@@ -937,7 +938,7 @@ export class TextHarnessBridge {
         if (!humanize.streaming) return null;
         if (this.#thinkingTraces && typeof this.#bot.openThinkingStream === 'function') {
           try {
-            const opened = await this.#bot.openThinkingStream(target);
+            const opened = await this.#bot.openThinkingStream(target, { grouped: separateAssistantMessages });
             thinkingStream = true;
             return opened;
           } catch (error) {
@@ -1083,9 +1084,26 @@ export class TextHarnessBridge {
       // each send.
       let segmentsSent = 0;
       let lastSegmentAt = 0;
-      const messageBreakHandler = humanize.messageBreak
+      const messageBreakHandler = humanize.messageBreak || separateAssistantMessages
         ? createMessageBreakHandler({
           sendSegment: async (segmentText) => {
+            if (thinkingStream && separateAssistantMessages) {
+              // The thinking message stays open while each visible segment is sent.
+              try {
+                const result = typeof this.#bot.sendDelivery === 'function'
+                  ? await this.#bot.sendDelivery(target, createTextDeliveryBlock(segmentText, 'markdown'))
+                  : await this.#bot.sendText(target, segmentText);
+                segmentReceipts.push({ result });
+                if (result?.deliveryOutcome === 'failed' && !await sendSegmentAsText(segmentText)) {
+                  segmentDeliveryFailed = true;
+                  throw new Error('Assistant segment was rejected');
+                }
+              } catch (error) {
+                segmentDeliveryFailed = true;
+                throw error;
+              }
+              return;
+            }
             // Streaming on: the segment is finalized in the carrier that
             // streamed it, and a fresh carrier takes over the next segment.
             if (stream) {
@@ -1118,6 +1136,7 @@ export class TextHarnessBridge {
             return sent;
           },
           logger: this.#logger,
+          suppressEmptyTail: separateAssistantMessages,
         })
         : null;
       // A thinking carrier answers updates line by line instead of editing one
@@ -1166,6 +1185,7 @@ export class TextHarnessBridge {
           // never see them (their progress handlers would render update.text).
           progressMode: thinkingMode ? 'all' : undefined,
           reasoning: thinkingMode,
+          separateAssistantMessages,
           onUpdate: (stream || messageBreakHandler) ? async (update) => {
             // message_break handler intercepts break updates: with a live
             // carrier it finalizes the segment there and opens the next one;
@@ -1285,6 +1305,7 @@ export class TextHarnessBridge {
         if (tailAlreadyDelivered || !cleanText(visibleAnswer)) {
           // Nothing is left for this carrier: it must not turn into an empty
           // message or repeat what the finalized segments already delivered.
+          await stream.finishProgress?.();
           stream.cancel?.();
           stream = null;
         } else {

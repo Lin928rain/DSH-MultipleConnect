@@ -151,11 +151,17 @@ function validateConfig(value, previous) {
   }
   const token = value.token ?? previous?.token ?? '';
   if (typeof token !== 'string' || /[\r\n]/.test(token)) throw new TypeError('Invalid access token');
+  const separateAssistantMessages = Object.hasOwn(value, 'separateAssistantMessages')
+    ? value.separateAssistantMessages : previous?.separateAssistantMessages;
+  if (separateAssistantMessages != null && typeof separateAssistantMessages !== 'boolean') {
+    throw new TypeError('Separate assistant messages must be a boolean or null');
+  }
   return {
     botId, name: value.name.trim(), url: url.href, token,
     users: allowList(value.users), groups: allowList(value.groups),
     busyMessageMode: value.busyMessageMode === undefined ? storedBusyMessageMode(previous?.busyMessageMode)
       : value.busyMessageMode === null ? undefined : validateBusyMessageMode(value.busyMessageMode),
+    separateAssistantMessages: separateAssistantMessages ?? undefined,
     accountId: previous?.url === url.href && previous?.token === token ? previous?.accountId : undefined,
   };
 }
@@ -248,8 +254,11 @@ export function createSnowlumaManager({ ctx, config, runtime, deliveryService, l
         }
       };
       let sentSegments = 0;
+      const humanize = config.humanizeDefaults?.('snowluma');
+      const separateAssistantMessages = (account.separateAssistantMessages ?? humanize?.separateAssistantMessages) === true;
       const breaks = createMessageBreakHandler({
         sendSegment: (text) => send(text, sentSegments++ === 0 ? message.messageId : undefined),
+        suppressEmptyTail: separateAssistantMessages,
         logger,
       });
       const enqueue = () => askInWorkspaceSession({
@@ -260,6 +269,7 @@ export function createSnowlumaManager({ ctx, config, runtime, deliveryService, l
           signal,
           control,
           progressMode: 'all',
+          separateAssistantMessages,
           onUpdate: (update) => breaks.handleUpdate(update),
         },
       }).then(async ({ answer, artifacts }) => {
@@ -283,7 +293,7 @@ export function createSnowlumaManager({ ctx, config, runtime, deliveryService, l
       }).catch(report);
       const task = dispatcher.dispatch({
         key, messageId, text, commandText: message.text, eligible: true,
-        mode: account.busyMessageMode ?? normalizeBusyMessageMode(config.humanizeDefaults?.('snowluma')?.busyMessageMode),
+        mode: account.busyMessageMode ?? normalizeBusyMessageMode(humanize?.busyMessageMode),
         harness: controls, state, status, control, signal, acceptedMessageIds, enqueue, send, logger,
         isQueued: () => Boolean(sessionFor(key)),
         pendingInteraction: () => transport?.apiProxy.hasPendingInteraction(sessionFor(key)) ?? false,

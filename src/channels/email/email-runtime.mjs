@@ -309,6 +309,7 @@ export function createEmailRuntimeStatus() {
 }
 
 export class EmailRuntime {
+  #humanize;
   #config;
   #token;
   #harness;
@@ -340,7 +341,7 @@ export class EmailRuntime {
   #stopped = true;
 
   constructor({
-    config, token, harness, state, contextEnhancement, accessPolicy, logger = console,
+    config, token, harness, state, contextEnhancement, accessPolicy, humanize, logger = console,
     replyTimeoutMs = 600_000, pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
     // The caller supplies a transport chosen from the mailbox's config; the
     // default exists for direct construction (tests) and assumes IMAP/SMTP.
@@ -359,6 +360,7 @@ export class EmailRuntime {
     this.#state = state;
     this.#contextEnhancement = contextEnhancement;
     this.#accessPolicy = accessPolicy;
+    this.#humanize = { getSettings: () => ({ separateAssistantMessages: humanize?.getSettings?.()?.separateAssistantMessages }) };
     this.#logger = logger; this.#diagnostics = createConnectionDiagnostics({ channel: 'email', logger });
     this.#replyTimeoutMs = replyTimeoutMs;
     this.#pollIntervalMs = pollIntervalMs;
@@ -467,6 +469,7 @@ export class EmailRuntime {
         state: this.#state,
         contextEnhancement: this.#contextEnhancement,
         accessPolicy: this.#accessPolicy,
+        humanize: this.#humanize,
         status: this.#status,
         logger: this.#logger,
         replyTimeoutMs: this.#replyTimeoutMs,

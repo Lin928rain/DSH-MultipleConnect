@@ -7,9 +7,11 @@ import {
   HUMANIZE_KEYS,
   HumanizeSettingsStore,
   createHumanizeRpcHandler,
+  validChannelHumanizePayload,
   validateHumanizeUpdate,
 } from '../../src/channels/shared/humanize-settings.mjs';
 import { resolveRpcAuthority } from './rpc-authority.mjs';
+import { supportsDeliveryChannel } from './delivery-adapter.mjs';
 
 export { HUMANIZE_RPC_CHANNEL, HUMANIZE_ENDPOINTS };
 
@@ -30,7 +32,14 @@ export function validHumanizePayload(endpoint, payload) {
     const keys = Object.keys(payload);
     return keys.every((key) => SETTABLE_KEYS.has(key));
   }
-  return false;
+  return validChannelHumanizePayload(payload, { write: endpoint === HUMANIZE_ENDPOINTS.setChannel })
+    && supportsDeliveryChannel(payload.channel);
+}
+
+export function assistantMessageDefault(config, channel, globalDefault) {
+  const channelKey = channel === 'wecom-app' ? 'wecomApp' : channel;
+  return config[channelKey]?.separateAssistantMessages ?? config[channel]?.separateAssistantMessages
+    ?? config.separateAssistantMessages ?? globalDefault;
 }
 
 export function installHumanizeRpc(ctx, { config = {}, logger = null, authority } = {}) {
@@ -45,7 +54,9 @@ export function installHumanizeRpc(ctx, { config = {}, logger = null, authority 
     ?? join(dshHome, 'integrations', 'dsh-im', 'humanize.json'));
 
   const store = new HumanizeSettingsStore(settingsPath);
-  const handler = createHumanizeRpcHandler({ store, logger: log });
+  const handler = createHumanizeRpcHandler({ store, logger: log,
+    channelDefault: (channel) => assistantMessageDefault(config, channel, store.get().separateAssistantMessages),
+  });
 
   // Register RPC channel on the Host connection (matches the channel RPC
   // modules: authority follows config.rpcAuthority, 'loopback' by default,

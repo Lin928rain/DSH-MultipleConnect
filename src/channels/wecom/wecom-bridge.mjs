@@ -1429,6 +1429,7 @@ export class WecomHarnessBridge {
       }
 
       const humanize = this.#humanizeSettings();
+      const separateAssistantMessages = humanize.separateAssistantMessages;
       // progressStatus=false keeps streamThinkingText empty (no thinking
       // bubble); otherwise seed the thinking line for tool/status frames.
       if (humanize.progressStatus !== false) {
@@ -1494,11 +1495,12 @@ export class WecomHarnessBridge {
       }
       // Create message_break handler for this turn. Segment gaps
       // ("typing the next message") pause between segments.
-      const messageBreakHandler = humanize.messageBreak
+      const messageBreakHandler = humanize.messageBreak || separateAssistantMessages
         ? createMessageBreakHandler({
           sendSegment: async (segmentText) => {
             await this.#sendActive(chatId, segmentText);
           },
+          suppressEmptyTail: separateAssistantMessages,
           logger: this.#logger,
         })
         : null;
@@ -1518,6 +1520,7 @@ export class WecomHarnessBridge {
           timeoutMs: this.#replyTimeoutMs,
           signal: this.#signal,
           control: { owner: this, key },
+          separateAssistantMessages,
           onUpdate: (humanize.streaming && typeof this.#client.replyStreamNonBlocking === 'function') || messageBreakHandler
             ? async (update) => {
                 if (messageBreakHandler) {
@@ -1527,6 +1530,9 @@ export class WecomHarnessBridge {
                 }
                 if (typeof this.#client.replyStreamNonBlocking !== 'function') return;
                 if (update?.type === 'text') {
+                   // Keep the thinking stream for process status. The text is
+                   // sent at the next tool boundary or at turn completion.
+                   if (separateAssistantMessages) return;
                   streamAnswerText = update.text;
                 } else if (humanize.progressStatus !== false) {
                   // progressStatus=false: drop tool/status progress text
@@ -1587,7 +1593,12 @@ export class WecomHarnessBridge {
       let textReceipt = null;
       let textSendError = null;
       try {
-        if (streamStarted && streamChunks.length > 0) {
+        if (separateAssistantMessages && streamChunks.length === 0) {
+          if (streamStarted) await this.#client.replyStream(frame, streamId, '', true).catch((error) => {
+            this.#logger.warn?.('[dsh-im:wecom] unable to close the process stream:', error);
+          });
+          finalSent = true;
+        } else if (streamStarted && streamChunks.length > 0) {
           try {
             const providerMessageIds = [];
             const streamed = await this.#client.replyStream(frame, streamId, streamChunks[0], true);

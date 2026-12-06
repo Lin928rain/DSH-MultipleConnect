@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import { h } from './i18n.js';
-import { SCALAR_HUMANIZE_FIELDS } from './channels/shared/humanize-fields.js';
+import { PlatformAssistantMessageDefault, SCALAR_HUMANIZE_FIELDS } from './channels/shared/humanize-fields.js';
 
 // These constants are duplicated in plugin-src/host/humanize-rpc.mjs and
 // src/channels/shared/humanize-settings.mjs to avoid importing Node.js
@@ -11,6 +11,8 @@ export const HUMANIZE_SETTINGS_TAB_ID = 'humanize-settings';
 export const HUMANIZE_ENDPOINTS = Object.freeze({
   get: 'humanize.get',
   set: 'humanize.set',
+  getChannel: 'humanize.channel.get',
+  setChannel: 'humanize.channel.set',
 });
 
 function presentError(error, fallback) {
@@ -25,6 +27,67 @@ function unwrapRpcResult(result) {
     throw error;
   }
   return result;
+}
+
+export function ChannelAssistantMessageSettings({ channel, rpcCall, children }) {
+  const [setting, setSetting] = React.useState(null);
+  const [error, setError] = React.useState(null);
+  const [busy, setBusy] = React.useState(false);
+  const signalRef = React.useRef(null);
+  const saving = React.useRef(false);
+  const load = React.useCallback(async (signal) => {
+    setError(null);
+    try {
+      const value = unwrapRpcResult(await rpcCall(HUMANIZE_ENDPOINTS.getChannel, { channel }, signal));
+      if (!signal.aborted) setSetting(value);
+    } catch (caught) {
+      if (!signal.aborted) setError(presentError(caught, '无法读取拟人化设置，请稍后重试。'));
+    }
+  }, [channel, rpcCall]);
+
+  React.useEffect(() => {
+    if (typeof rpcCall !== 'function') return undefined;
+    const controller = new AbortController();
+    signalRef.current = controller.signal;
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load, rpcCall]);
+
+  const save = async (value) => {
+    const signal = signalRef.current;
+    if (saving.current || !setting || !signal || signal.aborted) return;
+    saving.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      const updated = unwrapRpcResult(await rpcCall(HUMANIZE_ENDPOINTS.setChannel, { channel, value }));
+      if (!signal.aborted) setSetting(updated);
+    } catch (caught) {
+      if (!signal.aborted) setError(presentError(caught, '保存失败，请稍后重试。'));
+    } finally {
+      saving.current = false;
+      if (!signal.aborted) setBusy(false);
+    }
+  };
+
+  if (typeof rpcCall !== 'function') return children ?? null;
+  return h(PlatformAssistantMessageDefault.Provider, { value: setting?.override ?? setting?.inherited ?? null },
+    children,
+    h('section', { className: 'dim-globalSection dim-connectCard' },
+    h('label', { className: 'dim-humanizeField' },
+      h('span', { className: 'dim-humanizeFieldName' }, '工具前的助手文字单独发送'),
+      h('select', {
+        value: setting?.override == null ? '' : String(setting.override),
+        disabled: busy || !setting,
+        onChange: (event) => void save(event.target.value === '' ? null : event.target.value === 'true'),
+      },
+      h('option', { value: '' }, !setting ? '跟随通用设置'
+        : setting.inherited ? '跟随通用设置（开）' : '跟随通用设置（关）'),
+      h('option', { value: 'true' }, '开启'),
+      h('option', { value: 'false' }, '关闭'))),
+    error && h('p', { role: 'alert', className: 'dim-humanizeStatus' }, error),
+    error && !setting && h('button', { type: 'button', className: 'dim-deliveryButton',
+      onClick: () => void load(signalRef.current) }, '重试')));
 }
 
 export function HumanizeSettingsPanel({ rpcCall }) {
@@ -145,7 +208,7 @@ export function HumanizeSettingsPanel({ rpcCall }) {
           h('span', { className: 'dim-humanizeFieldHint' }, field.hint)))),
 
       h('span', { className: 'dim-humanizeFieldHint dim-humanizePerBotHint' },
-        '按机器人单独覆盖任意拟人化设置：在各渠道的机器人卡片“拟人化”中设置。'),
+        '工具前的助手文字发送方式可在各平台单独覆盖。机器人设置优先。'),
 
       // Save button
       h('div', { className: 'dim-humanizeActions' },

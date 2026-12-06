@@ -38,6 +38,7 @@ import {
   newBotAccessPolicyFor,
 } from '../shared/access-policy-production.mjs';
 import { createHumanizeProvider } from '../shared/humanize-provider.mjs';
+import { FEISHU_STEP_PUSH_MODES } from '../../../../src/channels/feishu/step-push-mode.mjs';
 
 // The WebSocket agent built here is only used for the Feishu long connection,
 // whose endpoint is open.feishu.cn (Feishu) or open.larksuite.com (Lark).
@@ -141,6 +142,20 @@ export async function createProductionController(ctx, config = {}, internals = {
     defaultAgentPreset: config.agentPreset,
     initialAccessPolicy: initialAccessPolicyFor('feishu', bot),
   })));
+  for (const bot of configuredBots) {
+    if (bot.stepPushMode !== FEISHU_STEP_PUSH_MODES.LIVE_COT_SEPARATE) continue;
+    try {
+      const humanize = workspaces.humanizeFor(bot.id);
+      if (humanize?.separateAssistantMessages === undefined) {
+        await workspaces.setHumanize(bot.id, { ...humanize, separateAssistantMessages: true });
+      }
+      // Persist the override first so an interrupted migration keeps the same
+      // presentation and can retry on the next startup.
+      await configStore.saveBot({ ...bot, stepPushMode: FEISHU_STEP_PUSH_MODES.LIVE_COT });
+    } catch (error) {
+      logger.warn?.('[dsh-feishu] unable to migrate live process settings:', error);
+    }
+  }
   const observedConfigStore = typeof configStore.removeBot === 'function'
     ? observeBotWorkspaceRemovals(configStore, {
         workspaces,

@@ -20,6 +20,7 @@ import { commandsForChannel } from '../../../../src/channels/shared/command-cata
 import { createDeliveryAdapter } from '../../delivery-adapter.mjs';
 import { createTokenConnectionSupervisor } from '../shared/connection-supervisor.mjs';
 import { pluginPaths } from '../shared/production.mjs';
+import { createHumanizeProvider } from '../shared/humanize-provider.mjs';
 import { createHarnessCommandExecutor } from '../../harness-command-executor.mjs';
 import { harnessConnection } from '../../harness-connection.mjs';
 import { createHarnessSessionExecutors } from '../../harness-session-coordinator.mjs';
@@ -166,6 +167,7 @@ export async function createProductionController(ctx, config = {}, internals = {
         roomHistory,
         ...(cryptoStore ? { cryptoStore } : {}),
         contextEnhancement: { botId, getSettings: () => workspaces.contextEnhancementFor(botId) },
+        humanize: createHumanizeProvider({ defaults: () => config.humanizeDefaults?.('matrix'), workspaces, botId }),
         accessPolicy: accessPolicyProvider(workspaces, botId, {
           channel: 'matrix', config: botConfig,
         }),
@@ -222,6 +224,7 @@ export async function createProductionController(ctx, config = {}, internals = {
     stateFor,
     agentPresetCatalog,
     modelCatalog,
+    humanizeDefaults: () => config.humanizeDefaults?.('matrix'),
   });
   const supervisor = createSupervisor({
     channel: 'matrix',

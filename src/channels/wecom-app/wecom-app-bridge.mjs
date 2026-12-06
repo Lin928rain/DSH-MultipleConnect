@@ -29,6 +29,7 @@ import {
 } from '../shared/preset-command.mjs';
 import { runWorkspaceCommand } from '../shared/workspace-command.mjs';
 import { askInWorkspaceSession } from '../shared/workspace-session.mjs';
+import { createMessageBreakHandler } from '../shared/message-break.mjs';
 import {
   captureContextEnhancement,
   captureContextEnhancementSource,
@@ -200,6 +201,7 @@ export class WecomAppBridge {
   #status;
   #contextEnhancement;
   #accessPolicy;
+  #humanize;
   #logger;
   #replyTimeoutMs;
   #signal;
@@ -224,6 +226,7 @@ export class WecomAppBridge {
     status,
     contextEnhancement,
     accessPolicy,
+    humanize,
     logger = console,
     replyTimeoutMs = 600_000,
     signal,
@@ -238,6 +241,7 @@ export class WecomAppBridge {
     this.#status = status;
     this.#contextEnhancement = contextEnhancement;
     this.#accessPolicy = accessPolicy;
+    this.#humanize = humanize;
     this.#logger = logger;
     this.#replyTimeoutMs = replyTimeoutMs;
     this.#signal = signal;
@@ -621,6 +625,12 @@ export class WecomAppBridge {
 
       let answer;
       let artifacts = [];
+      const separateAssistantMessages = this.#humanize?.getSettings?.()?.separateAssistantMessages === true;
+      const messageBreakHandler = separateAssistantMessages ? createMessageBreakHandler({
+        sendSegment: (segment) => this.#send(sender, segment),
+        suppressEmptyTail: true,
+        logger: this.#logger,
+      }) : null;
       try {
         let content = hasImages || hasReply
           ? await promptContentForInboundMessage(promptMessage, { signal: this.#signal, deferImages: true })
@@ -655,9 +665,14 @@ export class WecomAppBridge {
             timeoutMs: this.#replyTimeoutMs,
             signal: this.#signal,
             control: { owner: this, key },
-            onUpdate: streamActive
+            separateAssistantMessages,
+            onUpdate: streamActive || messageBreakHandler
               ? async (update) => {
-                  if (update?.type !== 'text') return;
+                  if (messageBreakHandler) {
+                    await messageBreakHandler.handleUpdate(update);
+                    return;
+                  }
+                  if (update?.type !== 'text' || !streamActive) return;
                   streamedText = update.text;
                   this.#streamRegistry.appendStream(sink.streamId, streamedText, { replace: true });
                 }
@@ -695,7 +710,10 @@ export class WecomAppBridge {
         }
         return;
       }
-      const displayAnswer = answerTextForDelivery(answer, artifacts);
+      const baseAnswer = answerTextForDelivery(answer, artifacts);
+      const displayAnswer = messageBreakHandler?.hasBreaks()
+        ? messageBreakHandler.remainingText(baseAnswer)
+        : baseAnswer;
       if (streamActive && !sink.finished()) {
         if (displayAnswer && displayAnswer !== streamedText) {
           this.#streamRegistry.appendStream(sink.streamId, displayAnswer, { replace: true });
@@ -712,7 +730,7 @@ export class WecomAppBridge {
             presentation: 'wecom-app-stream',
             providerMessageIds: [sink.streamId],
           });
-        } else {
+        } else if (!separateAssistantMessages || answerText.trim()) {
           // The client never consumed the stream (or streaming is disabled):
           // fall back to explicit text messages so the answer still arrives.
           textReceipt = createDeliveryReceipt({

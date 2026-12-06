@@ -26,15 +26,16 @@ export function createIMessageRuntimeStatus() {
 }
 
 export class IMessageRuntime {
-  #config; #token; #harness; #state; #contextEnhancement; #accessPolicy; #logger;
+  #config; #token; #harness; #state; #contextEnhancement; #accessPolicy; #logger; #humanize;
   #diagnostics;
   #replyTimeoutMs; #pollIntervalMs; #createApi; #status = createIMessageRuntimeStatus();
   #api; #bridge; #abortController; #timer; #polling; #stopped = true;
-  constructor({ config, token, harness, state, contextEnhancement, accessPolicy, logger = console,
+  constructor({ config, token, harness, state, contextEnhancement, accessPolicy, humanize, logger = console,
     replyTimeoutMs = 600_000, pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
     createApi = (options) => new MacOSMessagesApi(options) }) {
     if (!config || !token || !harness || !state) throw new TypeError('IMessageRuntime requires config, token, Harness, and state');
     this.#config = config; this.#token = token; this.#harness = harness; this.#state = state;
+    this.#humanize = { getSettings: () => ({ separateAssistantMessages: humanize?.getSettings?.()?.separateAssistantMessages }) };
     this.#contextEnhancement = contextEnhancement; this.#accessPolicy = accessPolicy; this.#logger = logger; this.#diagnostics = createConnectionDiagnostics({ channel: 'imessage', logger });
     this.#replyTimeoutMs = replyTimeoutMs; this.#pollIntervalMs = pollIntervalMs; this.#createApi = createApi;
   }
@@ -76,7 +77,7 @@ export class IMessageRuntime {
       }
       const client = new IMessageBotClient(this.#api, this.#abortController.signal);
       this.#bridge = new IMessageHarnessBridge({ bot: client, harness: this.#harness, state: this.#state,
-        contextEnhancement: this.#contextEnhancement, accessPolicy: this.#accessPolicy, status: this.#status,
+        contextEnhancement: this.#contextEnhancement, accessPolicy: this.#accessPolicy, status: this.#status, humanize: this.#humanize,
         logger: this.#logger, replyTimeoutMs: this.#replyTimeoutMs, signal: this.#abortController.signal });
       this.#status.ready = true; this.#status.connectionState = 'connected'; this.#status.lastConnectedAt = Date.now();
       this.#schedulePoll(0); return this.status;

@@ -428,6 +428,7 @@ function SnowlumaEditor({ initial, save, dismiss }) {
     name: initial?.name ?? '', url: initial?.url ?? 'ws://127.0.0.1:3001/',
     token: '', users: initial?.users?.join(', ') ?? '', groups: initial?.groups?.join(', ') ?? '',
     busyMessageMode: initial?.busyMessageMode ?? '',
+    separateAssistantMessages: initial?.separateAssistantMessages == null ? '' : String(initial.separateAssistantMessages),
   }));
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
@@ -448,10 +449,13 @@ function SnowlumaEditor({ initial, save, dismiss }) {
     setError('');
     const ids = (value) => value.split(/[\s,，]+/u).filter(Boolean);
     try {
-      const { busyMessageMode, ...other } = value;
+      const { busyMessageMode, separateAssistantMessages, ...other } = value;
       if (await save('snowluma.set', {
         ...other, url: value.url.trim(), ...(initial ? { botId: initial.botId } : {}),
         ...(busyMessageMode || initial?.busyMessageMode ? { busyMessageMode: busyMessageMode || null } : {}),
+        ...(separateAssistantMessages || typeof initial?.separateAssistantMessages === 'boolean'
+          ? { separateAssistantMessages: separateAssistantMessages === '' ? null : separateAssistantMessages === 'true' }
+          : {}),
         ...(initial && !value.token ? { token: undefined } : {}),
         users: ids(value.users), groups: ids(value.groups),
       }, setError)) dismiss();
@@ -472,6 +476,13 @@ function SnowlumaEditor({ initial, save, dismiss }) {
         ...BUSY_MESSAGE_MODES.map((mode) => h('option', { value: mode, key: mode }, {
           interrupt: localizeText('打断重发'), queue: localizeText('排队等待'), steer: localizeText('注入纠偏'),
         }[mode])))),
+      field(localizeText('工具前的助手文字单独发送'), h('select', {
+        name: 'separateAssistantMessages', value: value.separateAssistantMessages, className: 'dim-connectInput', disabled: busy,
+        onChange: (event) => setValue((previous) => ({ ...previous, separateAssistantMessages: event.target.value })),
+      },
+        h('option', { value: '' }, '跟随平台设置'),
+        h('option', { value: 'true' }, '开启'),
+        h('option', { value: 'false' }, '关闭'))),
       h('fieldset', { className: 'dim-snowlumaAccess', 'aria-describedby': hintId },
         h('legend', { className: 'dim-connectTitle' }, '接收范围'),
         h('div', { className: 'dim-connectGrid' },

@@ -584,6 +584,44 @@ test('Enterprise WeChat messages stream Harness progress and finalize once', asy
   assert.equal(bridge.status.messagesReplied, 1);
 });
 
+test('Enterprise WeChat sends pre-tool assistant text separately from the thinking stream', async () => {
+  const replies = [];
+  const active = [];
+  const notice = '马上会弹 UAC，请确认。';
+  const record = async (_frame, streamId, content, finish) => replies.push({ streamId, content, finish });
+  const bridge = new WecomHarnessBridge({
+    client: {
+      replyStream: record,
+      replyStreamNonBlocking: record,
+      sendMessage: async (_chatId, body) => active.push(body.markdown?.content ?? body.text?.content),
+    },
+    generateStreamId: () => 'stream-separated',
+    harness: {
+      sessionExists: async () => true,
+      createSession: async () => 'session-new',
+      ensureRunning: async () => true,
+      ask: async (_session, _text, options) => {
+        assert.equal(options.separateAssistantMessages, true);
+        await options.onUpdate({ type: 'text', text: notice });
+        await options.onUpdate({ type: 'message_break', text: notice });
+        assert.deepEqual(active, [notice]);
+        await options.onUpdate({ type: 'tool', name: '安装工具' });
+        return `${notice}\n\n安装完成。`;
+      },
+    },
+    humanize: { getSettings: () => ({ separateAssistantMessages: true }) },
+    state: state(),
+  });
+
+  await bridge.accept(frame());
+  assert.deepEqual(active, [notice]);
+  assert.deepEqual(replies.map(({ content, finish }) => [content, finish]), [
+    [INITIAL_THINKING_STREAM, false],
+    ['<think>正在使用安装工具…', false],
+    ['安装完成。', true],
+  ]);
+});
+
 test('Enterprise WeChat final frames discard progress while preserving the answer', async (t) => {
   const cases = [
     { name: 'no tools', updates: [], answer: '直接回答', expected: '直接回答' },

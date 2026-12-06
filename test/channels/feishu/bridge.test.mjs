@@ -10263,7 +10263,7 @@ test('separate Feishu live process posts assistant text and keeps tool activity 
   assert.equal(JSON.parse(writes.find(({ event_type }) => event_type === 'TOOL_CALL_RESULT').content).content.code, '安装日志');
 });
 
-test('separate Feishu live process keeps topic tool activity in a card and skips an already posted final segment', async () => {
+test('inherited Feishu separation keeps topic tool activity in a card and skips an already posted final segment', async () => {
   const fixture = stateFixture();
   const { client, interactiveCreates, patches, text } = stepCardClient();
   const replies = [];
@@ -10293,8 +10293,8 @@ test('separate Feishu live process keeps topic tool activity in a card and skips
     status: bridgeStatus(),
     allowedSenderOpenIds: new Set(['ou_user']),
     stepPush: true,
-    stepPushMode: 'live_cot_separate',
-    messageBreak: true,
+    stepPushMode: 'live_cot',
+    humanize: { getSettings: () => ({ separateAssistantMessages: true, messageBreak: true }) },
     stepPushClock: stepPushClockFixture().stepPushClock,
   });
 

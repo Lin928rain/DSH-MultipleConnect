@@ -4,7 +4,7 @@ import test from 'node:test';
 import React from 'react';
 import TestRenderer from 'react-test-renderer';
 
-import { HumanizeSettingsPanel } from '../plugin-src/client/humanize-settings.js';
+import { ChannelAssistantMessageSettings, HumanizeSettingsPanel } from '../plugin-src/client/humanize-settings.js';
 import {
   BotHumanizeEditor,
   TYPING_CAPABILITY,
@@ -71,6 +71,34 @@ test('humanize panel omits random wait settings and saves supported fields', asy
   assert.equal(payload.typingBurst, undefined);
 });
 
+
+test('platform assistant message overrides are saved and immediately reflected in the bot editor', async () => {
+  let renderer;
+  let override = null;
+  const writes = [];
+  const rpcCall = async (method, payload) => {
+    assert.equal(payload.channel, 'feishu');
+    if (method === 'humanize.channel.set') {
+      writes.push(payload.value);
+      override = payload.value;
+    }
+    return { ok: true, value: { override, inherited: true } };
+  };
+  await act(async () => {
+    renderer = create(React.createElement(ChannelAssistantMessageSettings, { channel: 'feishu', rpcCall },
+      React.createElement(BotHumanizeEditor, { assistantMessagesOnly: true })));
+  });
+  await act(async () => renderer.root.findByProps({ className: 'dim-sendDelayToggle' }).props.onClick());
+  assert.match(allText(renderer), /跟随平台设置（开）/);
+  const platformSelect = () => renderer.root.findAllByType('select').at(-1);
+  await act(async () => platformSelect().props.onChange({ target: { value: 'false' } }));
+  assert.equal(platformSelect().props.value, 'false');
+  assert.match(allText(renderer), /跟随平台设置（关）/);
+  await act(async () => platformSelect().props.onChange({ target: { value: '' } }));
+  assert.deepEqual(writes, [false, null]);
+  assert.match(allText(renderer), /跟随平台设置（开）/);
+  await act(async () => renderer.unmount());
+});
 
 test('BotHumanizeEditor per-key save only includes custom keys', async () => {
   const saved = [];

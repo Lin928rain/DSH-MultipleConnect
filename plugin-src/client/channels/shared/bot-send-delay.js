@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { h } from '../../i18n.js';
-import { SCALAR_HUMANIZE_FIELDS, resolvedHumanizeDefaults } from './humanize-fields.js';
+import { PlatformAssistantMessageDefault, SCALAR_HUMANIZE_FIELDS, resolvedHumanizeDefaults } from './humanize-fields.js';
 
 export const TYPING_CAPABILITY = Object.freeze({
   full: 'full',
@@ -105,10 +105,12 @@ export function BotHumanizeEditor({
   humanize,
   humanizeDefaults = null,
   capability = TYPING_CAPABILITY.full,
+  assistantMessagesOnly = false,
   disabled = false,
   onSave,
 }) {
   const defaults = resolvedHumanizeDefaults(humanizeDefaults);
+  const assistantMessageDefault = React.useContext(PlatformAssistantMessageDefault) ?? defaults.separateAssistantMessages;
   const [open, setOpen] = React.useState(false);
   const [draft, setDraft] = React.useState(() => deriveDraft(humanize));
   const [dirty, setDirty] = React.useState(false);
@@ -179,7 +181,7 @@ export function BotHumanizeEditor({
     open ? h('div', { className: 'dim-sendDelayBody' },
 
       // ── Scalar settings (tri-state dropdown: 跟随全局 / explicit) ───
-      ...SCALAR_HUMANIZE_FIELDS.map((field) => h(
+      ...SCALAR_HUMANIZE_FIELDS.filter((field) => !assistantMessagesOnly || field.key === 'separateAssistantMessages').map((field) => h(
         'label',
         { key: field.key, className: 'dim-humanizeField dim-sendDelayField' },
         h('span', { className: 'dim-humanizeFieldRow' },
@@ -189,8 +191,9 @@ export function BotHumanizeEditor({
             'aria-label': field.label,
             onChange: (event) => updateSelect(field.key, event.target.value),
           },
-          h('option', { value: '' },
-            `跟随全局 (${inheritedLabel(field, defaults[field.key])})`),
+          h('option', { value: '' }, field.key === 'separateAssistantMessages'
+            ? (assistantMessageDefault ? '跟随平台设置（开）' : '跟随平台设置（关）')
+            : `跟随全局 (${inheritedLabel(field, defaults[field.key])})`),
           fieldOptions(field).map((option) =>
             h('option', { key: option.value, value: option.value }, option.label))),
           h('span', { className: 'dim-humanizeFieldName' }, field.label)),

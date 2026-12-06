@@ -19,6 +19,7 @@ import { prepareBotWorkspace } from '../../../../src/channels/shared/default-wor
 import { listAgentPresetCatalog } from '../../../../src/channels/shared/agent-preset.mjs';
 import { listModelCatalog } from '../../../../src/channels/shared/model-setting.mjs';
 import { createDeliveryAdapter } from '../../delivery-adapter.mjs';
+import { createHumanizeProvider } from '../shared/humanize-provider.mjs';
 import { createConnectionSupervisor } from '../wecom/connection-supervisor.mjs';
 import { createHarnessCommandExecutor } from '../../harness-command-executor.mjs';
 import { harnessConnection } from '../../harness-connection.mjs';
@@ -171,6 +172,7 @@ export async function createProductionController(ctx, config = {}, internals = {
         harness: workspaceScope.harness,
         state: workspaceScope.state,
         contextEnhancement: { botId, getSettings: () => workspaces.contextEnhancementFor(botId) },
+        humanize: createHumanizeProvider({ defaults: () => config.humanizeDefaults?.('wecom-app'), workspaces, botId }),
         accessPolicy: accessPolicyProvider(workspaces, botId, {
           channel: 'wecom-app', config: botConfig,
         }),
@@ -203,6 +205,7 @@ export async function createProductionController(ctx, config = {}, internals = {
     stateFor,
     agentPresetCatalog,
     modelCatalog,
+    humanizeDefaults: () => config.humanizeDefaults?.('wecom-app'),
   });
   const supervisor = createSupervisor({
     controller,

@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { HarnessReplyTracker, visibleProgressUpdates } from '../src/channels/shared/harness-client.mjs';
 
 import {
   MESSAGE_BREAK_TOOL,
@@ -91,6 +92,34 @@ test('message-break: handler passes through non-break updates', async () => {
   const result = await handler.handleUpdate(update);
   assert.equal(result, update);
   assert.equal(sent.length, 0);
+});
+
+test('tool boundaries send visible text once and preserve it across the latest progress filter', async () => {
+  const assistant = (step, text, ...parts) => ({
+    type: 'assistant/message', data: { turn: 1, step, message: { content: [{ type: 'text', text }, ...parts] } },
+  });
+  const tool = (name) => ({ type: 'tool/call', data: { turn: 1, name } });
+  const events = [
+    { type: 'turn/start', data: { turn: 1 } },
+    { type: 'user/message', data: { turn: 1, source: { rpcId: 'separate' } } },
+    assistant(0, 'Please confirm UAC.', { type: 'tool-call', name: 'shell' }),
+    tool('shell'),
+    tool('check_status'),
+    assistant(1, 'Installation is finished.'),
+    tool(MESSAGE_BREAK_TOOL),
+    assistant(2, 'The tool is ready.'),
+  ].map((event, seq) => ({ ...event, seq }));
+  const tracker = new HarnessReplyTracker({ promptRpcId: 'separate', separateAssistantMessages: true });
+  const updates = tracker.consumeAll(events);
+  const visible = visibleProgressUpdates(updates, 'latest', true);
+  assert.deepEqual(visible.map(({ type }) => type), ['message_break', 'message_break', 'text']);
+  assert.deepEqual(updates.filter(({ type }) => type === 'tool').map(({ name }) => name), ['shell', 'check_status']);
+  const sent = [];
+  const handler = createMessageBreakHandler({ sendSegment: (text) => sent.push(text), suppressEmptyTail: true });
+  for (const update of visible) await handler.handleUpdate(update);
+  assert.deepEqual(sent, ['Please confirm UAC.', 'Installation is finished.']);
+  assert.equal(handler.remainingText(tracker.answer), 'The tool is ready.');
+  assert.equal(handler.remainingText('Please confirm UAC.\n\nInstallation is finished.'), '');
 });
 
 test('message-break: handler sends segment text on break and returns null', async () => {

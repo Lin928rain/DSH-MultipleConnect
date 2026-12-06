@@ -36,6 +36,7 @@ export function createWecomAppRuntimeStatus() {
 // route on the shared WecomAppCallbackServer and replies either passively
 // (stream) or through the cgi-bin message/send API.
 export class WecomAppRuntime {
+  #humanize;
   #config;
   #secrets;
   #harness;
@@ -59,6 +60,7 @@ export class WecomAppRuntime {
     state,
     contextEnhancement,
     accessPolicy,
+    humanize,
     logger = console,
     callbackServer,
     replyTimeoutMs = 600_000,
@@ -75,6 +77,7 @@ export class WecomAppRuntime {
     this.#state = state;
     this.#contextEnhancement = contextEnhancement;
     this.#accessPolicy = accessPolicy;
+    this.#humanize = humanize;
     this.#logger = logger;
     this.#callbackServer = callbackServer;
     this.#replyTimeoutMs = replyTimeoutMs;
@@ -123,6 +126,7 @@ export class WecomAppRuntime {
       status: this.#status,
       contextEnhancement: this.#contextEnhancement,
       accessPolicy: this.#accessPolicy,
+      humanize: this.#humanize,
       logger: this.#logger,
       replyTimeoutMs: this.#replyTimeoutMs,
       signal: this.#signal(),

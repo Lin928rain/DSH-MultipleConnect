@@ -1184,6 +1184,7 @@ export class QqHarnessBridge {
         promptMessage = managedInboxInput(this.#harness, { ...promptMessage, content: record.text }, record);
       }
       const humanize = this.#humanizeSettings();
+      const separateAssistantMessages = humanize.separateAssistantMessages;
       // Persist consumption BEFORE the silent read delay: QQ redelivers
       // unacknowledged messages, so a redelivery arriving during the delay
       // must never enqueue the same message as a second turn.
@@ -1251,7 +1252,7 @@ export class QqHarnessBridge {
         // ("typing the next message") pause between segments and the typing
         // indicator relights after each send.
         let segmentsSent = 0;
-        messageBreakHandler = humanize.messageBreak
+        messageBreakHandler = humanize.messageBreak || separateAssistantMessages
           ? createMessageBreakHandler({
             sendSegment: async (segmentText) => {
               if (segmentsSent > 0) {
@@ -1260,6 +1261,7 @@ export class QqHarnessBridge {
               segmentsSent += 1;
               await sendMarkdownReply(this.#bot, target, segmentText, { logger: this.#logger });
             },
+            suppressEmptyTail: separateAssistantMessages,
             logger: this.#logger,
           })
           : null;
@@ -1280,7 +1282,8 @@ export class QqHarnessBridge {
             signal: this.#signal,
             control: { owner: this, key },
             progressMode: 'all',
-            finalAnswerOnly: true,
+            finalAnswerOnly: !separateAssistantMessages,
+            separateAssistantMessages,
             onUpdate: messageBreakHandler
               ? async (update) => {
                 if (update.error) {
@@ -1349,13 +1352,15 @@ export class QqHarnessBridge {
         ? messageBreakHandler.remainingText(baseAnswerText)
         : baseAnswerText;
       const displayAnswer = toolErrors.length > 0
-        ? `${answerText}\n\n---\n\n${toolErrors.join('\n\n')}`
+        ? [answerText, toolErrors.join('\n\n')].filter(Boolean).join('\n\n---\n\n')
         : answerText;
+      const hasFinalText = !separateAssistantMessages || Boolean(displayAnswer?.trim());
       let textReceipt = null;
       let textSendError = null;
       try {
         let streamFinished = false;
-        if (stream) {
+        if (!hasFinalText) stream?.cancel?.();
+        if (stream && hasFinalText) {
           try {
             await stream.update(displayAnswer);
             streamFinished = true;
@@ -1374,7 +1379,7 @@ export class QqHarnessBridge {
             this.#logger.warn?.('[dsh-im:qq] QQ stream update failed; using markdown fallback:', error);
           }
         }
-        if (!streamFinished) {
+        if (!streamFinished && hasFinalText) {
           const deliveries = await sendMarkdownReply(this.#bot, target, displayAnswer, {
             logger: this.#logger,
           });

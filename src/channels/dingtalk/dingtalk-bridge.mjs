@@ -1429,6 +1429,7 @@ export class DingtalkHarnessBridge {
       }
 
       const humanize = this.#humanizeSettings();
+      const separateAssistantMessages = humanize.separateAssistantMessages;
       let content;
       let modelMessage;
       preAsk = new AbortController();
@@ -1499,9 +1500,10 @@ export class DingtalkHarnessBridge {
         lastSegmentAt = Date.now();
         return result;
       };
-      const messageBreakHandler = humanize.messageBreak
+      const messageBreakHandler = humanize.messageBreak || separateAssistantMessages
         ? createMessageBreakHandler({
           sendSegment,
+          suppressEmptyTail: separateAssistantMessages,
           logger: this.#logger,
         })
         : null;
@@ -1521,6 +1523,7 @@ export class DingtalkHarnessBridge {
           timeoutMs: this.#replyTimeoutMs,
           signal: this.#signal,
           control: { owner: this, key },
+          separateAssistantMessages,
           onUpdate: (cardStarted || messageBreakHandler)
             ? async (update) => {
               if (messageBreakHandler) {
@@ -1531,6 +1534,7 @@ export class DingtalkHarnessBridge {
               // progressStatus=false: drop tool/status progress text
               // ("正在使用{name}…", "正在整理结果…"); only push real text.
               if (cardStarted) {
+                 if (separateAssistantMessages && update.type === 'text') return;
                 if (humanize.progressStatus === false
                   && update.type !== 'text' && update.type !== 'assistant-message') return;
                 lastCardText = progressText(update);
@@ -1584,7 +1588,7 @@ export class DingtalkHarnessBridge {
             presentation: 'dingtalk-card',
             providerMessageIds: cardStream.providerMessageIds,
           });
-        } else {
+        } else if (!separateAssistantMessages || answerText?.trim()) {
           // Failed streams close the card with a notice pointing to a
           // follow-up message. Deliver the answer through that fallback.
           textReceipt = createDeliveryReceipt({

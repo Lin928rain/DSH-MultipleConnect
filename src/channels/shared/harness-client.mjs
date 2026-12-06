@@ -570,14 +570,16 @@ export class HarnessReplyTracker {
   #pendingReasoning = new Map();
   #pendingReasoningChars = 0;
   #reasoning = false;
+  #separateAssistantMessages;
 
-  constructor({ promptRpcId, afterSeq = -1, reasoning = false, finalAnswerOnly = false }) {
+  constructor({ promptRpcId, afterSeq = -1, reasoning = false, finalAnswerOnly = false, separateAssistantMessages = false }) {
     this.#promptRpcId = promptRpcId;
     this.#lastSeq = afterSeq;
     // Reasoning updates are opt-in per consumer: only channels that surface
     // thinking traces (Telegram thinking mode) subscribe; every other channel
     // keeps its pre-thinking-traces update stream untouched.
     this.#reasoning = reasoning === true;
+    this.#separateAssistantMessages = separateAssistantMessages === true;
     if (finalAnswerOnly === true) this.#finalAssistantText = new AssistantTextAccumulator();
   }
 
@@ -637,6 +639,13 @@ export class HarnessReplyTracker {
     }
     // Fallback: canonical rewrite broke the prefix relationship.
     return this.#latestText;
+  }
+
+  #separateBeforeTool(pushUpdate) {
+    const text = this.#segmentText();
+    if (!text.trim()) return;
+    this.#textAtLastBreak = this.#latestText;
+    pushUpdate({ type: 'message_break', text });
   }
 
   #bufferReasoning(event) {
@@ -781,6 +790,12 @@ export class HarnessReplyTracker {
           if (reasoning) pushUpdate({ type: 'reasoning', step, text: reasoning });
         }
         this.#commitText(this.#assistantText.text, pushUpdate);
+        const content = event.data?.message?.content;
+        if (this.#separateAssistantMessages && Array.isArray(content) && content.some((part) => (
+          part?.type === 'tool-call' && part.name !== MESSAGE_BREAK_TOOL && part.name !== NO_REPLY_TOOL
+        ))) {
+          this.#separateBeforeTool(pushUpdate);
+        }
         continue;
       }
 
@@ -808,6 +823,8 @@ export class HarnessReplyTracker {
           this.#noReply = true;
           continue;
         }
+
+        if (this.#separateAssistantMessages) this.#separateBeforeTool(pushUpdate);
 
         let argsText = null;
         if (event.data?.arguments !== undefined && event.data?.arguments !== null) {
@@ -873,11 +890,12 @@ export class HarnessReplyTracker {
  * 批次唯一变化，绝不能冒充进度投给全部渠道。reasoning 同为思考留痕渠道专用，
  * 默认模式下不得冒充进度（钉钉、企微等会展示其 text）。
  */
-export function visibleProgressUpdates(updates, progressMode) {
-  if (progressMode === 'all') return updates;
-  return updates
-    .filter((update) => update.type !== 'assistant-message' && update.type !== 'reasoning')
-    .slice(-1);
+export function visibleProgressUpdates(updates, progressMode, separateAssistantMessages = false) {
+  if (progressMode === 'all' || progressMode === 'live') return updates;
+  const visible = updates.filter((update) => update.type !== 'assistant-message' && update.type !== 'reasoning');
+  return separateAssistantMessages
+    ? visible.filter((update, index) => update.type === 'message_break' || index === visible.length - 1)
+    : visible.slice(-1);
 }
 
 export class HarnessRpcError extends Error {
@@ -1769,6 +1787,7 @@ export class HarnessClient {
     // Reasoning updates only exist for consumers that opt in (thinking-trace
     // mode); default ask() consumers keep the pre-thinking-traces stream.
     const reasoning = options.reasoning === true;
+    const separateAssistantMessages = options.separateAssistantMessages === true;
     const onArtifact = typeof options.onArtifact === 'function' ? options.onArtifact : null;
     const onInteraction = typeof options.onInteraction === 'function'
       ? options.onInteraction
@@ -1791,7 +1810,7 @@ export class HarnessClient {
     const promptRpcId = `${this.#rpcIdPrefix}-${randomUUID()}`;
     const releasePromptInputOrigin = registerImInputOrigin(this.#interactionRegistry, promptRpcId);
     const tracker = new HarnessReplyTracker({
-      promptRpcId, afterSeq: baselineSeq, reasoning, finalAnswerOnly: options.finalAnswerOnly,
+      promptRpcId, afterSeq: baselineSeq, reasoning, finalAnswerOnly: options.finalAnswerOnly, separateAssistantMessages,
     });
     let checkedBlockedSeq = baselineSeq;
     let lastProgressAt = Date.now();
@@ -1806,11 +1825,7 @@ export class HarnessClient {
       lastPollSeq = tracker.lastSeq;
       if (seqAdvanced) lastProgressAt = Date.now();
       if (!onUpdate) return progressTail;
-      const visibleUpdates = progressMode === 'all' || progressMode === 'live'
-        ? updates
-        : updates
-            .filter((update) => update.type !== 'assistant-message' && update.type !== 'reasoning')
-            .slice(-1);
+      const visibleUpdates = visibleProgressUpdates(updates, progressMode, separateAssistantMessages);
       for (const update of visibleUpdates) {
         progressTail = progressTail
           .then(() => onUpdate(update))

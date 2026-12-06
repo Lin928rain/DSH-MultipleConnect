@@ -79,6 +79,7 @@ import {
   HUMANIZE_RPC_CHANNEL,
   HUMANIZE_SETTINGS_TAB_ID,
   HumanizeSettingsPanel,
+  ChannelAssistantMessageSettings,
 } from './humanize-settings.js';
 import {
   createLoopbackAwareRpcCalls,
@@ -396,7 +397,9 @@ export function IMSettingsTab({
               accessRpcCall: rpcCalls[`${active.id}RpcCall`],
               onBack: () => setDeliverySettings(null),
             })
-          : h(React.Fragment, null,
+           : h(ChannelAssistantMessageSettings, { key: active.id,
+             channel: active.id === 'wecomApp' ? 'wecom-app' : active.id,
+             rpcCall: active.id !== 'office' ? rpcCalls.humanizeRpcCall : undefined },
           active.id === 'snowluma'
             ? h(SnowlumaSettings, { rpc: connectRpcCall, openDelivery: setDeliverySettings })
           : active.id === 'weixin'
@@ -426,8 +429,8 @@ export function IMSettingsTab({
                           : active.id === 'matrix'
                             ? h(MatrixSettingsTab, { rpcCall: rpcCalls.matrixRpcCall })
                           : h(OfficeSettingsTab, { rpcCall: rpcCalls.officeRpcCall }),
-          active.id !== 'office' && h(ChannelRoutingSettings, { key: active.id,
-            channel: active.id === 'wecomApp' ? 'wecom-app' : active.id, rpc: connectRpcCall })))),
+           active.id !== 'office' && h(ChannelRoutingSettings, { key: active.id,
+             channel: active.id === 'wecomApp' ? 'wecom-app' : active.id, rpc: connectRpcCall })))),
     ),
   ));
 }

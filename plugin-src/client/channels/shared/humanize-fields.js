@@ -21,6 +21,7 @@
  * Checkable inputs are audited by scripts/verify-package.mjs — keep the
  * checkbox count in this file in sync with its manifest.
  */
+import { createContext } from 'react';
 import { h } from '../../i18n.js';
 import {
   DEFAULT_SEND_DELAY_CONFIG,
@@ -51,6 +52,8 @@ export const SCALAR_HUMANIZE_FIELDS = Object.freeze(
 
 /** Shipped factory defaults (from the schema table), used to prefill with no live config. */
 export const SHIPPED_HUMANIZE_DEFAULTS = DEFAULT_HUMANIZE_SETTINGS;
+
+export const PlatformAssistantMessageDefault = createContext(null);
 
 /** Merge the live global defaults over the shipped ones (lenient). */
 export function resolvedHumanizeDefaults(humanizeDefaults) {

@@ -113,6 +113,7 @@ test('Host composes IM channels and the AI Office connector inside one plugin co
   const expectedHumanize = {
     streaming: true,
     messageBreak: true,
+    separateAssistantMessages: false,
     busyMessageMode: 'steer',
     sendDelay: DEFAULT_SEND_DELAY_CONFIG,
     typingIndicator: DEFAULT_TYPING_INDICATOR,
@@ -496,6 +497,16 @@ test('humanizeDefaults resolves channel priority and reflects live store updates
   assert.equal(slackDefaults('slack').statusReaction, false);
   assert.equal(slackDefaults('slack').replyQuote, true, 'untouched new keys keep their default');
   assert.equal(slackDefaults('slack').streaming, false, 'untouched keys keep their values');
+
+  assert.equal((await humanizeCall('humanize.set', { separateAssistantMessages: true })).ok, true);
+  assert.equal(slackDefaults('feishu').separateAssistantMessages, true);
+  const override = await humanizeCall('humanize.channel.set', { channel: 'feishu', value: false });
+  assert.deepEqual(override, { ok: true, value: { override: false, inherited: true } });
+  assert.equal(slackDefaults('feishu').separateAssistantMessages, false);
+  assert.equal(slackDefaults('slack').separateAssistantMessages, true);
+  assert.equal((await humanizeCall('humanize.channel.set', { channel: 'office', value: true })).ok, false);
+  assert.equal((await humanizeCall('humanize.channel.set', { channel: 'feishu', value: null })).ok, true);
+  assert.equal(slackDefaults('feishu').separateAssistantMessages, true);
 
   // Malformed writes are rejected with field information.
   const rejected = await humanizeCall('humanize.set', { sendDelay: { readDelay: { minMs: -1 } } });

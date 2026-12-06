@@ -26,7 +26,18 @@ export const HUMANIZE_RPC_CHANNEL = '/dsh-im-humanize';
 export const HUMANIZE_ENDPOINTS = Object.freeze({
   get: 'humanize.get',
   set: 'humanize.set',
+  getChannel: 'humanize.channel.get',
+  setChannel: 'humanize.channel.set',
 });
+
+export function validChannelHumanizePayload(payload, { write = false } = {}) {
+  return payload !== null && typeof payload === 'object' && !Array.isArray(payload)
+    && Object.hasOwn(payload, 'channel') && typeof payload.channel === 'string'
+    && /^[a-z][a-z-]{0,31}$/.test(payload.channel)
+    && Object.keys(payload).length === (write ? 2 : 1)
+    && (!write || (Object.hasOwn(payload, 'value')
+      && (payload.value === null || typeof payload.value === 'boolean')));
+}
 
 /**
  * A file-backed store for humanization settings.
@@ -34,6 +45,8 @@ export const HUMANIZE_ENDPOINTS = Object.freeze({
 export class HumanizeSettingsStore {
   #path;
   #settings;
+  #channelSeparate = {};
+  #writes = Promise.resolve();
   #loaded = false;
 
   constructor(path) {
@@ -45,8 +58,7 @@ export class HumanizeSettingsStore {
     if (this.#loaded) return this.#settings;
     try {
       const raw = await readFile(this.#path, 'utf8');
-      const parsed = JSON.parse(raw);
-      this.#settings = normalizeHumanizeSettings(parsed);
+      this.#restore(JSON.parse(raw));
     } catch (error) {
       if (error?.code !== 'ENOENT') throw error;
       // File doesn't exist yet — use defaults
@@ -64,8 +76,7 @@ export class HumanizeSettingsStore {
     if (this.#loaded) return this.#settings;
     try {
       const raw = readFileSync(this.#path, 'utf8');
-      const parsed = JSON.parse(raw);
-      this.#settings = normalizeHumanizeSettings(parsed);
+      this.#restore(JSON.parse(raw));
     } catch (error) {
       if (error?.code !== 'ENOENT') throw error;
       // File doesn't exist yet — use defaults
@@ -78,19 +89,50 @@ export class HumanizeSettingsStore {
     return { ...this.#settings };
   }
 
-  async update(partial) {
-    const normalized = normalizeHumanizeSettings({ ...this.#settings, ...partial });
-    this.#settings = normalized;
-    await this.#persist();
-    return { ...normalized };
+  separateAssistantMessagesFor(channel) {
+    return Object.hasOwn(this.#channelSeparate, channel) ? this.#channelSeparate[channel] : null;
   }
 
-  async #persist() {
+  update(partial) {
+    return this.#write(() => ({ settings: normalizeHumanizeSettings({ ...this.#settings, ...partial }) }));
+  }
+
+  updateChannelSeparateAssistantMessages(channel, value) {
+    return this.#write(() => {
+      const channels = { ...this.#channelSeparate };
+      if (value === null) delete channels[channel];
+      else channels[channel] = value;
+      return { channels };
+    });
+  }
+
+  #restore(parsed) {
+    this.#settings = normalizeHumanizeSettings(parsed);
+    this.#channelSeparate = Object.fromEntries(Object.entries(parsed?.separateAssistantMessagesByChannel ?? {})
+      .filter(([channel, value]) => typeof value === 'boolean' && validChannelHumanizePayload({ channel })));
+  }
+
+  #write(change) {
+    const result = this.#writes.then(async () => {
+      const { settings = this.#settings, channels = this.#channelSeparate } = change();
+      await this.#persist(settings, channels);
+      this.#settings = settings;
+      this.#channelSeparate = channels;
+      return this.get();
+    });
+    this.#writes = result.catch(() => {});
+    return result;
+  }
+
+  async #persist(settings, channels) {
     await mkdir(dirname(this.#path), { recursive: true, mode: 0o700 });
     // Atomic write: a crash mid-write leaves the .tmp file behind and the
     // previously committed settings intact.
     const temporary = `${this.#path}.tmp`;
-    await writeFile(temporary, `${JSON.stringify(this.#settings, null, 2)}\n`, {
+    const snapshot = Object.keys(channels).length
+      ? { ...settings, separateAssistantMessagesByChannel: channels }
+      : settings;
+    await writeFile(temporary, `${JSON.stringify(snapshot, null, 2)}\n`, {
       encoding: 'utf8',
       mode: 0o600,
     });
@@ -101,7 +143,7 @@ export class HumanizeSettingsStore {
 /**
  * Create an RPC handler for humanization settings.
  */
-export function createHumanizeRpcHandler({ store, logger = null } = {}) {
+export function createHumanizeRpcHandler({ store, logger = null, channelDefault } = {}) {
   if (!store || typeof store.get !== 'function' || typeof store.update !== 'function') {
     throw new TypeError('createHumanizeRpcHandler requires a HumanizeSettingsStore');
   }
@@ -112,6 +154,18 @@ export function createHumanizeRpcHandler({ store, logger = null } = {}) {
     try {
       if (endpoint === HUMANIZE_ENDPOINTS.get) {
         return { ok: true, value: store.get() };
+      }
+      if (endpoint === HUMANIZE_ENDPOINTS.getChannel || endpoint === HUMANIZE_ENDPOINTS.setChannel) {
+        const write = endpoint === HUMANIZE_ENDPOINTS.setChannel;
+        if (!validChannelHumanizePayload(payload, { write })) {
+          return { ok: false, error: { code: 'bad-request', message: 'Invalid channel humanization request.' } };
+        }
+        const { channel, value } = payload;
+        if (write) await store.updateChannelSeparateAssistantMessages(channel, value);
+        return { ok: true, value: {
+          override: store.separateAssistantMessagesFor(channel),
+          inherited: (channelDefault?.(channel) ?? store.get().separateAssistantMessages) === true,
+        } };
       }
       if (endpoint === HUMANIZE_ENDPOINTS.set) {
         if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {

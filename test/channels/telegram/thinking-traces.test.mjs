@@ -505,6 +505,49 @@ test('B1/B2: thinking mode surfaces 💭 and 🔧 lines only', async () => {
   assert.equal(updates.length, 0, 'status and text updates must not be sent as placeholder edits');
 });
 
+test('separate Telegram replies keep the thinking and tool summaries in one process message', async () => {
+  const sent = [];
+  const api = {
+    sendMessage: async ({ text }) => {
+      sent.push(text);
+      return { message_id: sent.length };
+    },
+    sendRichMessage: async ({ richMessage }) => {
+      sent.push(richMessage.markdown);
+      return { message_id: sent.length };
+    },
+    editMessageText: async ({ messageId, text }) => { sent[messageId - 1] = text; },
+  };
+  const bot = new TelegramBotClient({ api, logger: quietLogger });
+  const notice = 'Please confirm UAC.';
+  const bridge = new TelegramHarnessBridge({
+    bot,
+    harness: {
+      ...stubHarness({}),
+      async ask(_session, _text, options) {
+        assert.equal(options.separateAssistantMessages, true);
+        await options.onUpdate({ type: 'reasoning', text: 'Check installation.' });
+        await options.onUpdate({ type: 'message_break', text: notice });
+        assert.deepEqual(sent, [notice]);
+        await options.onUpdate({ type: 'tool', name: 'shell', arguments: '{"command":"install"}' });
+        await options.onUpdate({ type: 'tool', name: 'check_status' });
+        return `${notice}\n\nInstallation complete.`;
+      },
+    },
+    state: memoryState(),
+    thinkingTraces: true,
+    humanize: { getSettings: () => ({ separateAssistantMessages: true, typingIndicator: 'off' }) },
+    logger: quietLogger,
+  });
+  await bridge.accept({
+    messageId: '1', senderId: 'u1', kind: 'direct', conversationId: 'u1',
+    content: 'Install', addressed: true, replyTarget: { chatId: 42 },
+  });
+  assert.deepEqual(sent, [
+    notice, '💭 Check installation.\n🔧 shell → install\n🔧 check_status', 'Installation complete.',
+  ]);
+});
+
 test('B3: keepalive refresh keeps firing during a long thinking turn', async () => {
   let refreshes = 0;
   let typings = 0;

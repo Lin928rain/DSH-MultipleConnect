@@ -548,7 +548,9 @@ function StepPushEditor({ value = false, mode = "post", disabled = false, onSave
   },
   h("option", { value: "off" }, "不显示过程（只发送最终答案）"),
   h("option", { value: "live_cot" }, "实时直播（飞书原生思考过程）"),
-  h("option", { value: "live_cot_separate" }, "实时直播（助手文字单独发送）"),
+  mode === "live_cot_separate"
+    ? h("option", { value: "live_cot_separate" }, "实时直播（助手文字单独发送）")
+    : null,
   h("option", { value: "streaming_card" }, "实时过程卡（全程一张卡片动态更新）"),
   h("option", { value: "post" }, "逐步直播（每一步单独发一条消息）")),
   h("p", { className: "dim-feishuGroupHelp" }, helpText),

@@ -929,6 +929,7 @@ export class WeixinHarnessBridge {
       let artifacts = [];
       let messageBreakHandler = null;
       const humanize = this.#humanizeSettings();
+      const separateAssistantMessages = humanize.separateAssistantMessages;
       // Mark the message seen BEFORE the silent read delay: WeChat
       // redelivers unacknowledged messages, so a redelivery arriving during
       // a long delay must not re-enqueue the same message as a new turn.
@@ -952,13 +953,14 @@ export class WeixinHarnessBridge {
         // Create message_break handler for this turn. Segment gaps
         // ("typing the next message") pause between segments and the
         // keepalive relights after each send.
-        messageBreakHandler = humanize.messageBreak
+        messageBreakHandler = humanize.messageBreak || separateAssistantMessages
           ? createMessageBreakHandler({
             sendSegment: async (segmentText) => {
               const sent = await this.#send(sender, segmentText, contextToken, runId);
               await this.#resumeTyping(key, sender, contextToken);
               return sent;
             },
+            suppressEmptyTail: separateAssistantMessages,
             logger: this.#logger,
           })
           : null;
@@ -979,6 +981,7 @@ export class WeixinHarnessBridge {
             timeoutMs: this.#replyTimeoutMs,
             signal: this.#signal,
             control: { owner: this, key },
+            separateAssistantMessages,
             onUpdate: messageBreakHandler
               ? async (update) => {
                 this.#resumeTyping(key, sender, contextToken);

@@ -1465,6 +1465,8 @@ test('a corrupt legacy state file cannot prevent a healthy v2 bot from starting'
     ownerOpenIds: ['ou_healthy'],
     domain: 'feishu',
     botName: '健康机器人',
+    stepPush: true,
+    stepPushMode: 'live_cot_separate',
   };
   await writeFile(join(dataDir, 'config.json'), JSON.stringify({ version: 2, bots: [legacy, healthy] }));
   const secrets = new Map([
@@ -1504,7 +1506,10 @@ test('a corrupt legacy state file cannot prevent a healthy v2 bot from starting'
   await production.ready;
   const statusValue = await production.controller.status();
   assert.equal(statusValue.bots.find((entry) => entry.botId === 'bot_legacy').phase, 'error');
-  assert.equal(statusValue.bots.find((entry) => entry.botId === 'bot_healthy').connected, true);
+  const healthyStatus = statusValue.bots.find((entry) => entry.botId === 'bot_healthy');
+  assert.equal(healthyStatus.connected, true);
+  assert.equal(healthyStatus.stepPushMode, 'live_cot');
+  assert.equal(healthyStatus.humanize.separateAssistantMessages, true);
   assert.equal(statusValue.totals.connected, 1);
   await production.close();
 });

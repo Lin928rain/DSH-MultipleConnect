@@ -1110,12 +1110,10 @@ export class TelegramBotClient {
   }
 
   /**
-   * Thinking-trace stream: every intermediate line is a permanent, separate
-   * Telegram message (no placeholder editing), so the user watches the
-   * "think → act" chain build up. Trace lines are best-effort; the final
-   * answer must still land, falling back to plain sendText delivery.
+   * Thinking traces can stay in one editable message or use individual lines.
+   * Trace delivery is best-effort and independent of the final answer.
    */
-  openThinkingStream(target) {
+  openThinkingStream(target, { grouped = false } = {}) {
     const client = this;
     const providerMessageIds = [];
     let firstMessageId = null;
@@ -1137,6 +1135,31 @@ export class TelegramBotClient {
         if (firstMessageId === null) firstMessageId = id;
         providerMessageIds.push(String(id));
       }
+      return id;
+    };
+    const traceLimit = 4_000;
+    const traces = [];
+    const traceStream = grouped ? createEditableMessageStream({
+      lazy: true,
+      limit: traceLimit,
+      create: sendLine,
+      edit: (messageId, text) => this.#api.editMessageText({
+        chatId: target.chatId, messageId, text, signal: this.#signal,
+      }),
+      logger,
+    }) : null;
+    void traceStream?.start();
+    const sendTrace = async (line) => {
+      if (!traceStream) return sendLine(line);
+      traces.push(line);
+      while (traces.join('\n').length > traceLimit) traces.shift();
+      traceStream.update(traces.join('\n'));
+    };
+    let traceFinish;
+    const finishProgress = async () => {
+      if (!traceStream || traces.length === 0) return;
+      traceFinish ??= traceStream.finish(traces.join('\n')).catch((error) => warnFailure('process message', error));
+      await traceFinish;
     };
     return {
       get messageId() {
@@ -1152,10 +1175,11 @@ export class TelegramBotClient {
       update: async () => {},
       refresh: async () => {},
       sendLine,
+      finishProgress,
       sendToolTrace: (name, argumentsValue) => (async () => {
         if (closed) return;
         try {
-          await sendLine(formatToolTrace(name, argumentsValue));
+          await sendTrace(formatToolTrace(name, argumentsValue));
         } catch (error) {
           warnFailure('tool trace', error);
         }
@@ -1165,7 +1189,7 @@ export class TelegramBotClient {
         const line = formatThinkingLine(text);
         if (!line) return;
         try {
-          await sendLine(line);
+          await sendTrace(line);
         } catch (error) {
           warnFailure('thinking line', error);
         }
@@ -1173,6 +1197,7 @@ export class TelegramBotClient {
       async finish(answer) {
         if (closed) throw new Error('Message stream is already closed');
         closed = true;
+        await finishProgress();
         const format = answer && typeof answer === 'object' && answer.format === 'markdown'
           ? 'markdown'
           : 'plain';
@@ -1241,6 +1266,7 @@ export class TelegramBotClient {
       },
       cancel() {
         closed = true;
+        traceStream?.cancel();
       },
     };
   }
