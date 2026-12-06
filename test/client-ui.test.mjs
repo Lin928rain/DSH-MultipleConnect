@@ -598,7 +598,7 @@ test('Feishu keeps its heading controls on one row without a plus icon', async (
   assert.doesNotMatch(styles, /\.bxf-headingTools \.bxf-button \{ margin-left: auto; \}/);
 });
 
-test('Feishu bot settings render one step-push select with four presentations', async (t) => {
+test('Feishu bot settings render and save task process presentation options', async (t) => {
   const previousWindow = globalThis.window;
   let nextTimer = 0;
   const frames = new Map();
@@ -664,7 +664,7 @@ test('Feishu bot settings render one step-push select with four presentations', 
     await flushTasks();
   });
 
-  // Rendering: one select with the three presentations, defaulting to off.
+  // The presentation selector defaults to off for this bot.
   const stepPushSelect = () => renderer.root.findByProps({ 'aria-label': '任务过程展示' });
   assert.equal(stepPushSelect().type, 'select');
   assert.equal(stepPushSelect().props.value, 'off');
@@ -672,7 +672,7 @@ test('Feishu bot settings render one step-push select with four presentations', 
     .some((heading) => nodeText(heading) === '任务过程展示'));
   assert.deepEqual(
     stepPushSelect().findAllByType('option').map((option) => option.props.value),
-    ['off', 'live_cot', 'streaming_card', 'post'],
+    ['off', 'live_cot', 'live_cot_separate', 'streaming_card', 'post'],
   );
   const helpNodes = renderer.root.findAll(
     (node) => node.props?.className === 'dim-feishuGroupHelp',
@@ -713,13 +713,25 @@ test('Feishu bot settings render one step-push select with four presentations', 
   assert.equal(liveCalls.filter(({ endpoint }) => endpoint === FEISHU_ENDPOINTS.setStepPush).length, 0);
   assert.equal(stepPushSelect().props.value, 'live_cot');
 
-  // live_cot -> post: only the mode endpoint is called.
+  // Switching native presentation retains the enabled flag.
   const afterLive = calls.length;
+  await act(async () => {
+    stepPushSelect().props.onChange({ target: { value: 'live_cot_separate' } });
+    await flushTasks();
+  });
+  const separateCalls = calls.slice(afterLive);
+  assert.equal(separateCalls.filter(({ endpoint, payload }) => (
+    endpoint === FEISHU_ENDPOINTS.setStepPushMode && payload.stepPushMode === 'live_cot_separate'
+  )).length, 1);
+  assert.equal(separateCalls.filter(({ endpoint }) => endpoint === FEISHU_ENDPOINTS.setStepPush).length, 0);
+  assert.equal(stepPushSelect().props.value, 'live_cot_separate');
+
+  const afterSeparate = calls.length;
   await act(async () => {
     stepPushSelect().props.onChange({ target: { value: 'post' } });
     await flushTasks();
   });
-  const postCalls = calls.slice(afterLive);
+  const postCalls = calls.slice(afterSeparate);
   assert.equal(postCalls.filter(({ endpoint }) => endpoint === FEISHU_ENDPOINTS.setStepPushMode).length, 1);
   assert.equal(postCalls.filter(({ endpoint }) => endpoint === FEISHU_ENDPOINTS.setStepPush).length, 0);
   assert.equal(stepPushSelect().props.value, 'post');

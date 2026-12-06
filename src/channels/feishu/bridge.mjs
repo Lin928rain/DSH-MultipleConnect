@@ -5490,15 +5490,16 @@ export class FeishuHarnessBridge {
     // post 模式维持逐条直推。先预建卡片状态，纯问答回合也能在收尾时开卡。
     // 飞书原生思考过程按 chat_id 创建，不会落进话题（#244）；话题内的回合改用
     // 实时过程卡（以 reply_in_thread 回复留在话题内），避免过程出现在话题外。
-    const liveCotInTopic = this.#stepPushMode === FEISHU_STEP_PUSH_MODES.LIVE_COT
-      && this.#replyInThreadFor(messageId);
-    const streamingCard = this.#stepPushMode === FEISHU_STEP_PUSH_MODES.STREAMING_CARD
-      || liveCotInTopic;
-    const liveCot = this.#stepPushMode === FEISHU_STEP_PUSH_MODES.LIVE_COT
+    const separateAssistantMessages = this.#stepPushMode === FEISHU_STEP_PUSH_MODES.LIVE_COT_SEPARATE;
+    const wantsLiveCot = separateAssistantMessages || this.#stepPushMode === FEISHU_STEP_PUSH_MODES.LIVE_COT;
+    const liveCotInTopic = wantsLiveCot && this.#replyInThreadFor(messageId);
+    const liveCot = wantsLiveCot
       && !liveCotInTopic
       && typeof this.#channel?.createCot === 'function'
       && typeof this.#channel?.writeCotEvents === 'function'
       && typeof this.#channel?.completeCot === 'function';
+    const streamingCard = this.#stepPushMode === FEISHU_STEP_PUSH_MODES.STREAMING_CARD
+      || liveCotInTopic || (separateAssistantMessages && !liveCot);
     const cot = liveCot
       ? new FeishuLiveCot(this.#channel, chatId, {
           replyTo: messageId,
@@ -5549,7 +5550,7 @@ export class FeishuHarnessBridge {
     // Create a message_break handler for this turn. sendSegment sends each
     // segment as a 💬 step message. When message_break is on, assistant-message
     // updates are NOT buffered (the handler sends segments directly).
-    const messageBreakHandler = this.#messageBreak
+    const messageBreakHandler = this.#messageBreak && !separateAssistantMessages
       ? createMessageBreakHandler({
         sendSegment: async (segmentText) => {
           await this.#sendStepMessage(
@@ -5562,21 +5563,43 @@ export class FeishuHarnessBridge {
         logger: this.#logger,
       })
       : null;
+    const postedAssistantText = [];
+    let assistantPostsAtLastBreak = 0;
+    const postAssistantText = async (text) => {
+      const body = text.trim();
+      if (!body) return;
+      postedAssistantText.push(body);
+      for (const chunk of splitStepPostMarkdown(body)) {
+        await this.#sendStepMessage(chatId, key, [[{ tag: 'md', text: chunk }]], chunk, messageId);
+      }
+    };
+    // Harness joins visible text from successive steps with blank lines. Its
+    // break and final updates can include text already posted before a tool.
+    const remainingAssistantText = (text, from = 0) => {
+      if (typeof text !== 'string') return text;
+      const body = text.trim();
+      const prefix = postedAssistantText.slice(from).join('\n\n');
+      if (!prefix) return body;
+      if (body === prefix) return '';
+      return body.startsWith(`${prefix}\n\n`) ? body.slice(prefix.length).trimStart() : body;
+    };
     const flushPendingStep = async () => {
       if (!pendingStep) return;
       const note = pendingStep;
       pendingStep = null;
-      if (streamingCard) {
+      if (separateAssistantMessages) {
+        await postAssistantText(note.text);
+      } else if (streamingCard) {
         // 答案草稿被后续工具证实为过程说明：原位收进折叠的思考面板。
         this.#morphStepCardAnswerToNote(key, note.text);
-        return;
+      } else {
+        await this.#sendStepMessage(
+          chatId, key,
+          [[{ tag: 'md', text: `💬 ${note.text}` }]],
+          `💬 ${note.text}`,
+          messageId,
+        );
       }
-      await this.#sendStepMessage(
-        chatId, key,
-        [[{ tag: 'md', text: `💬 ${note.text}` }]],
-        `💬 ${note.text}`,
-        messageId,
-      );
     };
     const watchdog = streamingCard || liveCot
       ? null
@@ -5611,6 +5634,12 @@ export class FeishuHarnessBridge {
           },
         } : {}),
         onUpdate: async (update) => {
+          if (separateAssistantMessages && update.type === 'message_break' && this.#messageBreak) {
+            await postAssistantText(remainingAssistantText(update.text ?? '', assistantPostsAtLastBreak));
+            assistantPostsAtLastBreak = postedAssistantText.length;
+            pendingStep = null;
+            return;
+          }
           // message_break handler intercepts break updates and sends the
           // segment text as a 💬 step message. Returns null when consumed.
           // It runs before the live-CoT branch: a consumed update must never
@@ -5625,7 +5654,7 @@ export class FeishuHarnessBridge {
             }
             update = handled;
           }
-          if (liveCot) {
+          if (cot && !separateAssistantMessages) {
             await cot.handle(update);
             if (update.type === 'assistant-message') {
               pendingStep = update;
@@ -5642,13 +5671,14 @@ export class FeishuHarnessBridge {
               await flushPendingStep();
             }
             pendingStep = update;
-            if (streamingCard) {
+            if (streamingCard && !separateAssistantMessages) {
               this.#streamStepCardAnswer(key, chatId, messageId, update.text);
             }
             return;
           }
+          if (update.type === 'tool' && !messageBreakHandler) await flushPendingStep();
+          if (cot) return cot.handle(update);
           if (update.type === 'tool') {
-            if (!messageBreakHandler) await flushPendingStep();
             if (streamingCard) {
               await this.#appendStepCardUpdate(key, chatId, messageId, this.#stepCardToolBlock(update));
               return;
@@ -5693,23 +5723,22 @@ export class FeishuHarnessBridge {
     await cot?.finish();
     const finalStepText = pendingStep ? pendingStep.text : null;
     pendingStep = null;
-    const baseText = (typeof finalStepText === 'string' && finalStepText.trim())
-      ? finalStepText
-      : completed.answer;
+    const baseText = separateAssistantMessages
+      ? remainingAssistantText(completed.answer)
+      : (typeof finalStepText === 'string' && finalStepText.trim()) ? finalStepText : completed.answer;
     // When message_break sent segments, the final message is only the
     // remaining text after the last break point.
     const deliveryText = messageBreakHandler?.hasBreaks()
       ? messageBreakHandler.remainingText(answerTextForDelivery(baseText, completed.artifacts ?? []))
       : answerTextForDelivery(baseText, completed.artifacts ?? []);
-    // 流式卡模式：答案已随步骤流进过程卡，封存后直接以卡片作回执；
-    // 无卡/坏卡/封存失败时才回退到下方 post 阶梯。
+    // 过程卡收尾。仅实时过程卡模式把最终答案和投递回执也放在卡片上。
     if (streamingCard) {
       const seal = await this.#finishStepCard(key, {
-        answerText: deliveryText,
+        answerText: separateAssistantMessages ? null : deliveryText,
         stopped: stepStopFlag?.requested === true,
       });
       this.#stepStopFlags.delete(key);
-      if (seal?.ok) {
+      if (seal?.ok && !separateAssistantMessages) {
         const cardReceipt = createDeliveryReceipt({
           deliveryId: messageId,
           presentation: 'feishu-step-push-card',
@@ -5727,6 +5756,10 @@ export class FeishuHarnessBridge {
         );
         return { ...delivery, textDeliveryErrors: 0 };
       }
+    }
+    if (separateAssistantMessages && !deliveryText?.trim()) {
+      const delivery = await this.#deliverArtifacts(chatId, messageId, completed.artifacts ?? []);
+      return { ...delivery, textDeliveryErrors: 0 };
     }
     let textReceipt;
     let postDeliveryError = null;

@@ -10212,6 +10212,107 @@ test('step push live_cot mode uses Feishu native process and sends the final ans
   assert.ok(!sent.at(-1).includes('PROCESS_MARKER_9f3a'));
 });
 
+test('separate Feishu live process posts assistant text and keeps tool activity in the native process', async () => {
+  const fixture = stateFixture();
+  const sent = [];
+  const writes = [];
+  const preamble = '马上会弹 UAC，请在屏幕上确认。';
+  const progress = '确认后会继续安装。';
+  const final = '安装完成。';
+  const bridge = new FeishuHarnessBridge({
+    client: stepPushTextClient((text) => sent.push(text)),
+    channel: {
+      ...stepPushChannel(),
+      createCot: async () => ({ cotId: 'cot-separate', messageId: 'om-cot-separate' }),
+      writeCotEvents: async (_handle, events) => writes.push(...events),
+      completeCot: async () => assert.deepEqual(sent, [preamble, progress]),
+    },
+    harness: stepPushHarness(async (_sessionId, _text, options) => {
+      assert.equal(options.progressMode, 'live');
+      await options.onUpdate({ type: 'turn-start', turn: 1 });
+      await options.onUpdate({ type: 'reasoning', turn: 1, text: '检查是否需要提升权限' });
+      await options.onUpdate({ type: 'assistant-message', turn: 1, step: 0, text: preamble });
+      await options.onUpdate({ type: 'tool', turn: 1, name: 'shell', callId: 'call-install', arguments: '{}' });
+      assert.deepEqual(sent, [preamble], 'the notice arrives before the tool result');
+      await options.onUpdate({ type: 'tool-result', turn: 1, callId: 'call-install', text: '安装日志' });
+      await options.onUpdate({ type: 'assistant-message', turn: 1, step: 1, text: progress });
+      await options.onUpdate({ type: 'message_break', text: `${preamble}\n\n${progress}` });
+      await options.onUpdate({ type: 'assistant-message', turn: 1, step: 2, text: final });
+      await options.onUpdate({ type: 'turn-end', turn: 1, reason: { kind: 'completed' } });
+      return `${preamble}\n\n${progress}\n\n${final}`;
+    }),
+    state: fixture.state,
+    status: bridgeStatus(),
+    allowedSenderOpenIds: new Set(['ou_user']),
+    stepPush: true,
+    stepPushMode: 'live_cot_separate',
+    messageBreak: true,
+    stepPushClock: stepPushClockFixture().stepPushClock,
+  });
+
+  await bridge.accept(event('om_separate_cot', '安装工具'));
+  await bridge.waitForIdle();
+
+  assert.deepEqual(sent, [preamble, progress, final]);
+  assert.deepEqual(writes.map(({ event_type }) => event_type), [
+    'RUN_STARTED',
+    'REASONING_MESSAGE_START', 'REASONING_MESSAGE_CONTENT', 'REASONING_MESSAGE_END',
+    'TOOL_CALL_START', 'TOOL_CALL_ARGS', 'TOOL_CALL_END', 'TOOL_CALL_RESULT',
+    'RUN_FINISHED',
+  ]);
+  assert.equal(JSON.parse(writes.find(({ event_type }) => event_type === 'TOOL_CALL_RESULT').content).content.code, '安装日志');
+});
+
+test('separate Feishu live process keeps topic tool activity in a card and skips an already posted final segment', async () => {
+  const fixture = stateFixture();
+  const { client, interactiveCreates, patches, text } = stepCardClient();
+  const replies = [];
+  const messages = client.im.v1.message;
+  const reply = messages.reply;
+  messages.reply = async (request) => {
+    replies.push(request.data.reply_in_thread);
+    return reply(request);
+  };
+  messages.create = async () => assert.fail('topic messages belong in the thread');
+  const bridge = new FeishuHarnessBridge({
+    client,
+    channel: {
+      ...stepPushChannel(),
+      createCot: async () => assert.fail('the native process cannot target a topic'),
+      writeCotEvents: async () => {},
+      completeCot: async () => {},
+    },
+    harness: stepPushHarness(async (_sessionId, _text, options) => {
+      assert.equal(options.progressMode, 'all');
+      await options.onUpdate({ type: 'tool', name: '搜索资料' });
+      await options.onUpdate({ type: 'assistant-message', step: 1, text: '找到了。' });
+      await options.onUpdate({ type: 'message_break', text: '找到了。' });
+      return '找到了。';
+    }),
+    state: fixture.state,
+    status: bridgeStatus(),
+    allowedSenderOpenIds: new Set(['ou_user']),
+    stepPush: true,
+    stepPushMode: 'live_cot_separate',
+    messageBreak: true,
+    stepPushClock: stepPushClockFixture().stepPushClock,
+  });
+
+  await bridge.accept(event('om_separate_topic', '处理话题任务', {
+    chat_type: 'group',
+    thread_id: 'omt_topic',
+    mentions: [{ id: { open_id: 'ou_bot' }, key: '@_user_1' }],
+  }));
+  await bridge.waitForIdle();
+
+  assert.deepEqual(text, ['找到了。']);
+  assert.deepEqual(replies, [true, true]);
+  assert.equal(interactiveCreates.length, 1);
+  const card = JSON.stringify(patches.at(-1)?.content);
+  assert.match(card, /搜索资料/);
+  assert.doesNotMatch(card, /找到了/);
+});
+
 test('step push live_cot mode keeps a topic turn inside the topic with the process card', async () => {
   const fixture = stateFixture();
   const cotCreates = [];
