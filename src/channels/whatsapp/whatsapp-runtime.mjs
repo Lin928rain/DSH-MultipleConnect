@@ -1,3 +1,4 @@
+import { sendBotAttachment } from '../shared/semantic/artifact-delivery.mjs';
 import { createConnectionDiagnostics, atConnectionStage } from '../shared/connection-error.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 
@@ -567,19 +568,19 @@ export class WhatsappBotClient {
     return stream;
   }
 
-  async sendFile(target, file) {
+  async sendFile(target, file, { signal } = {}) {
     return this.#sendArtifact(target, file, {
       document: file.bytes,
       mimetype: file.mediaType ?? 'application/octet-stream',
       fileName: file.fileName,
-    }, 'file');
+    }, 'file', signal);
   }
 
-  async sendImage(target, file) {
+  async sendImage(target, file, { signal } = {}) {
     return this.#sendArtifact(target, file, {
       image: file.bytes,
       mimetype: file.mediaType ?? 'image/jpeg',
-    }, 'image');
+    }, 'image', signal);
   }
 
   async addReaction(target, emoji, { signal } = {}) {
@@ -617,10 +618,12 @@ export class WhatsappBotClient {
     return result;
   }
 
-  async #sendArtifact(target, file, content, presentation) {
-    this.#signal?.throwIfAborted();
+  async #sendArtifact(target, file, content, presentation, signal) {
+    const activeSignal = signal && this.#signal
+      ? AbortSignal.any([signal, this.#signal]) : signal ?? this.#signal;
+    activeSignal?.throwIfAborted();
     await this.#stopTyping(target.jid);
-    this.#signal?.throwIfAborted();
+    activeSignal?.throwIfAborted();
     const deliverySeed = typeof file.deliveryKey === 'string' && file.deliveryKey
       ? file.deliveryKey
       : file.artifactId;
@@ -647,15 +650,15 @@ export class WhatsappBotClient {
       );
       trackOutboundArtifactProviderPromise(file, pending);
       const timeout = AbortSignal.timeout(this.#mediaUploadTimeoutMs);
-      const waitSignal = this.#signal
-        ? AbortSignal.any([this.#signal, timeout])
+      const waitSignal = activeSignal
+        ? AbortSignal.any([activeSignal, timeout])
         : timeout;
       result = await waitWithSignal(pending, waitSignal);
     } catch (error) {
-      if (this.#signal?.aborted) throw abortReason(this.#signal);
+      if (activeSignal?.aborted) throw abortReason(activeSignal);
       throw whatsappArtifactError(error);
     }
-    this.#signal?.throwIfAborted();
+    activeSignal?.throwIfAborted();
     this.#outboundIds.remember(result?.key?.id);
     return result;
   }
@@ -915,6 +918,17 @@ export class WhatsappRuntime {
   }
 
   async sendProactiveText(target, text, { signal } = {}) {
+    const jid = this.#proactiveTarget(target);
+    signal?.throwIfAborted();
+    return this.#client.sendText({ jid }, text);
+  }
+
+  async sendProactiveAttachment(target, file, { signal } = {}) {
+    const jid = this.#proactiveTarget(target);
+    return sendBotAttachment(this.#client, { jid }, file, { signal });
+  }
+
+  #proactiveTarget(target) {
     const jid = typeof target?.route?.jid === 'string' ? target.route.jid.trim() : '';
     const validUser = target?.kind === 'user'
       && /^[^@\s]+@(s\.whatsapp\.net|lid)$/.test(jid);
@@ -929,8 +943,7 @@ export class WhatsappRuntime {
       error.code = 'bot-not-connected';
       throw error;
     }
-    signal?.throwIfAborted();
-    return this.#client.sendText({ jid }, text);
+    return jid;
   }
 
   async stop() {

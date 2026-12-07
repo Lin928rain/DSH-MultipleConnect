@@ -472,6 +472,25 @@ test('VerifiedFeishuChannel sends to the current chat when no reply target exist
   assert.equal(calls.replies[0].data.msg_type, 'file');
 });
 
+test('VerifiedFeishuChannel sends an uploaded image to a saved private open ID', async () => {
+  const { client, calls } = fakeClient({
+    createMessage: async (request) => {
+      calls.replies.push(request);
+      return { code: 0, data: { message_id: 'om-private-image' } };
+    },
+  });
+  const channel = new VerifiedFeishuChannel({ client });
+  const file = {
+    artifactId: 'private-image', deliveryKey: 'private-image-delivery',
+    fileName: 'plot.png', mediaType: 'image/png', bytes: Buffer.from('png'),
+  };
+  await channel.sendImage('ou_private', file, { receiveIdType: 'open_id' });
+  assert.equal(calls.imageUploads.length, 1);
+  assert.deepEqual(calls.replies[0].params, { receive_id_type: 'open_id' });
+  assert.equal(calls.replies[0].data.receive_id, 'ou_private');
+  assert.equal(calls.replies[0].data.msg_type, 'image');
+});
+
 test('VerifiedFeishuChannel retries uncertain message delivery without uploading twice', async () => {
   const requests = [];
   let attempts = 0;

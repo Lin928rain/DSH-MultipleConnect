@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 
 import {
@@ -65,6 +66,27 @@ test('sends text through the native Messages AppleScript bridge', async () => {
   assert.deepEqual(await api.sendText({ chatGuid: 'any;-;+8613800000000', address: '+8613800000000', text: 'hi' }), { sent: true });
   assert.match(scripts[0], /buddy "\+8613800000000"/);
   assert.ok(scripts[0].includes(`send ${JSON.stringify(`${IMESSAGE_BOT_REPLY_PREFIX}hi`)}`));
+});
+
+test('sending an iMessage attachment waits for the matching outgoing row', async () => {
+  let stagedPath;
+  const api = new MacOSMessagesApi({
+    execFileImpl: async (_file, args) => {
+      const sql = args.at(-1);
+      if (/MAX\(m\.ROWID\)/.test(sql)) return { stdout: '[{"rowid":10}]' };
+      assert.match(sql, /c\.guid = 'any;-;\+15550001'/);
+      assert.match(sql, /a\.transfer_name = 'report\.txt'/);
+      return { stdout: '[{"rowid":11,"is_sent":1,"error":0}]' };
+    },
+    osascriptImpl: async (script) => {
+      assert.match(script, /buddy "\+15550001"/);
+      stagedPath = JSON.parse(script.match(/POSIX file (.+) as alias/)[1]);
+      assert.equal(await readFile(stagedPath, 'utf8'), 'hello');
+    },
+  });
+  const file = { fileName: 'report.txt', bytes: Buffer.from('hello') };
+  assert.deepEqual(await api.sendFile({ chatGuid: 'any;-;+15550001', file }), { sent: true });
+  await assert.rejects(readFile(stagedPath), { code: 'ENOENT' });
 });
 
 test('self-chat accepts the owner once, ignores bot echoes and outgoing messages to others', async (t) => {

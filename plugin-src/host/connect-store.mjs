@@ -12,7 +12,9 @@ export const DEFAULT_CONNECTION_SETTINGS = Object.freeze({
 
 export function validateConnectionSettings(value) {
   if (typeof value?.toolSend !== 'boolean') throw new TypeError('Invalid connection settings');
-  return { ...validateChatSettings(value), toolSend: value.toolSend };
+  if (value.ptcToolSend != null && typeof value.ptcToolSend !== 'boolean') throw new TypeError('Invalid PTC sending permission');
+  return { ...validateChatSettings(value), toolSend: value.toolSend,
+    ...(typeof value.ptcToolSend === 'boolean' ? { ptcToolSend: value.ptcToolSend } : {}) };
 }
 
 function validateChatSettings(value) {
@@ -228,9 +230,12 @@ export class ConnectStore {
   }
 
   configure(botId, value) {
-    const settings = validateConnectionSettings(value);
     return this.transaction(() => {
       const before = this.settings(botId);
+      const settings = validateConnectionSettings({
+        ...value,
+        ptcToolSend: value?.ptcToolSend === undefined ? before.ptcToolSend : value.ptcToolSend,
+      });
       const changed = before.mode !== settings.mode || before.autoNotify !== settings.autoNotify
         || before.threshold !== settings.threshold;
       const chats = changed ? this.db.prepare('SELECT chat_id FROM chat_routes WHERE bot_id = ? AND override IS NULL').all(botId) : [];

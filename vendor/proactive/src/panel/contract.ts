@@ -86,6 +86,7 @@ export interface PanelSnapshot {
    * preset pickers to free-text inputs.
    */
   presets?: readonly PresetRosterRow[];
+  ptcProjects?: readonly import("../wake.js").PtcProject[];
   alarms: AlarmRowView[];
   runs: RunView[];
 }
@@ -145,6 +146,9 @@ export type PanelResult = { ok: true; snapshot: PanelSnapshot } | { ok: false; e
  */
 export interface PanelCreateForm {
   prompt: string;
+  executionMode?: "agent" | "script" | "script_then_agent";
+  ptcProject?: string;
+  ptcScript?: string;
   kind: "once" | "every" | "cron" | "file";
   /** once: relative delay in seconds (alternative to atDate/atTime). */
   afterSeconds?: number;
@@ -185,6 +189,11 @@ export interface PanelCreateForm {
 /** Map a form to the shared argument root so one validator serves both surfaces. */
 export function createArgsFromForm(form: PanelCreateForm): Record<string, unknown> {
   const args: Record<string, unknown> = { prompt: form.prompt };
+  if (form.executionMode && form.executionMode !== "agent") {
+    args["execution_mode"] = form.executionMode;
+    args["ptc_script"] = (form.ptcScript ?? "").trim();
+    if (form.ptcProject) args["ptc_project"] = form.ptcProject;
+  }
   if (form.kind === "file") {
     // Always sent (even empty) so an unfinished form yields the path error
     // rather than "exactly one selector is required".

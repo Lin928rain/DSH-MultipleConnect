@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import { copyFile, lstat, mkdtemp, open, realpath, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, extname, isAbsolute, join, resolve } from 'node:path';
+import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 export const OUTBOUND_ARTIFACT_TOOL = 'dsh_im_return_file';
 
@@ -228,6 +228,50 @@ async function snapshotFile(workspace, requestedPath, signal) {
     if (error?.code?.startsWith?.('artifact-')) throw error;
     if (signal?.aborted) throw signal.reason ?? error;
     throw artifactError('artifact-unavailable', 'The requested file is unavailable.');
+  }
+}
+
+export async function readProactiveArtifact(workspace, requestedPath, { as = 'auto', signal } = {}) {
+  if (typeof workspace !== 'string' || !isAbsolute(workspace)) {
+    throw artifactError('artifact-context-required', 'A Harness workspace is required to send a file.');
+  }
+  signal?.throwIfAborted();
+  let handle;
+  try {
+    const root = await realpath(workspace);
+    const requested = resolve(root, requestedPath);
+    const canonical = await realpath(requested);
+    const inWorkspace = relative(root, canonical);
+    if (isAbsolute(inWorkspace) || inWorkspace === '..' || inWorkspace.startsWith('..' + sep)) {
+      throw artifactError('artifact-outside-workspace', 'The file must be inside the current workspace.');
+    }
+    const source = await lstat(canonical, { bigint: true });
+    if (!source.isFile()) throw artifactError('artifact-not-file', 'The requested path is not a regular file.');
+    const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+    handle = await open(canonical, flags);
+    const before = await handle.stat({ bigint: true });
+    if (!before.isFile() || !sameIdentity(source, before)) {
+      throw artifactError('artifact-changed', 'The file changed before it could be read.');
+    }
+    if (before.size > 50n * 1024n * 1024n) {
+      throw artifactError('artifact-too-large', 'The file exceeds the 50 MiB proactive attachment limit.');
+    }
+    const size = Number(before.size);
+    const bytes = await readExactArtifactFile(handle, size, { signal });
+    if (!sameIdentity(before, await handle.stat({ bigint: true }))) {
+      throw artifactError('artifact-changed', 'The file changed while being read.');
+    }
+    const fileName = safeFileName(basename(requested));
+    return Object.freeze({
+      artifactId: randomUUID(), deliveryKey: randomUUID(),
+      fileName, mediaType: mediaTypeFor(fileName), size, as, bytes,
+    });
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error?.code?.startsWith?.('artifact-')) throw error;
+    throw artifactError('artifact-unavailable', 'The requested file could not be read.');
+  } finally {
+    await handle?.close().catch(() => undefined);
   }
 }
 

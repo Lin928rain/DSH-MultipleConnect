@@ -1,3 +1,4 @@
+import { createCipheriv, createHash, randomBytes } from 'node:crypto';
 import { createEditableMessageStream, splitMessageText } from '../shared/editable-message-stream.mjs';
 import { t } from '../shared/i18n.mjs';
 import {
@@ -410,6 +411,21 @@ export class MatrixRuntime {
   }
 
   async sendProactiveText(target, text, options = {}) {
+    const route = await this.#proactiveTarget(target, options);
+    await this.#sendRoomText(route, text, options);
+    return { sent: true };
+  }
+
+  async sendProactiveAttachment(target, file, { signal } = {}) {
+    const route = await this.#proactiveTarget(target, { signal });
+    if (!this.#encryptedRooms.has(route.roomId)
+      && await this.#api.getRoomStateEvent(route.roomId, 'm.room.encryption', '', { signal })) {
+      this.#encryptedRooms.add(route.roomId);
+    }
+    return this.#sendArtifact(route, file, file.as !== 'file' && file.as !== 'voice', { signal });
+  }
+
+  async #proactiveTarget(target, options) {
     const api = this.#api;
     if (!api) throw new Error('Matrix bot is not connected');
     const normalized = normalizeMatrixDeliveryTarget(target ?? {});
@@ -421,11 +437,9 @@ export class MatrixRuntime {
     const route = normalized.value;
     if (route.kind === 'dm') {
       const roomId = await this.#resolveDmRoom(route.userId, options);
-      await this.#sendRoomText({ roomId, threadId: null }, text, options);
-      return { sent: true };
+      return { roomId, threadId: null };
     }
-    await this.#sendRoomText({ roomId: route.roomId, threadId: route.threadId ?? null }, text, options);
-    return { sent: true };
+    return { roomId: route.roomId, threadId: route.threadId ?? null };
   }
 
   // ---- 端到端加密 ----
@@ -977,12 +991,13 @@ export class MatrixRuntime {
     return stream;
   }
 
-  async #sendArtifact(target, file, preferImage) {
+  async #sendArtifact(target, file, preferImage, { signal } = {}) {
     const api = this.#api;
     if (!api) throw new Error('Matrix bot is not connected');
     const roomId = typeof target?.roomId === 'string' ? target.roomId : '';
     if (!isMatrixRoomId(roomId)) throw new TypeError('Matrix artifact target requires a valid room id');
-    const bytes = await file?.load?.({}).catch(() => null);
+    signal?.throwIfAborted();
+    const bytes = file?.bytes ?? await file?.load?.({ signal });
     if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
       const error = new Error(t('结果文件内容为空或下载失败。'));
       error.code = 'artifact-provider-failed';
@@ -994,8 +1009,29 @@ export class MatrixRuntime {
       throw error;
     }
     const mediaType = cleanString(file?.mediaType) ?? 'application/octet-stream';
-    const fileName = cleanString(file?.name) ?? (preferImage ? 'image.jpg' : 'file.bin');
-    const contentUri = await api.uploadMedia(bytes, { filename: fileName, mediaType }).catch((cause) => {
+    const fileName = cleanString(file?.fileName ?? file?.name) ?? (preferImage ? 'image.jpg' : 'file.bin');
+    let upload = bytes;
+    let uploadOptions = { filename: fileName, mediaType };
+    let encryption;
+    if (this.#encryptedRooms.has(roomId)) {
+      if (!this.#crypto) throw Object.assign(
+        new Error('Matrix end-to-end encryption is required for this room.'), { code: 'artifact-provider-unavailable' },
+      );
+      const key = randomBytes(32);
+      const iv = Buffer.alloc(16);
+      randomBytes(8).copy(iv);
+      const cipher = createCipheriv('aes-256-ctr', key, iv);
+      upload = Buffer.concat([cipher.update(bytes), cipher.final()]);
+      uploadOptions = { mediaType: 'application/octet-stream' };
+      encryption = {
+        v: 'v2',
+        key: { kty: 'oct', key_ops: ['encrypt', 'decrypt'], alg: 'A256CTR', k: key.toString('base64url'), ext: true },
+        iv: iv.toString('base64').replace(/=+$/, ''),
+        hashes: { sha256: createHash('sha256').update(upload).digest('base64').replace(/=+$/, '') },
+      };
+    }
+    const contentUri = await api.uploadMedia(upload, uploadOptions, { signal }).catch((cause) => {
+      signal?.throwIfAborted();
       const error = new Error(t('Matrix 媒体上传失败。'));
       error.code = 'artifact-provider-failed';
       error.cause = cause;
@@ -1007,19 +1043,21 @@ export class MatrixRuntime {
     const baseContent = {
       body: fileName,
       filename: fileName,
-      url: contentUri,
+      ...(encryption ? { file: { ...encryption, url: contentUri } } : { url: contentUri }),
     };
     const info = { mimetype: mediaType, size: bytes.byteLength };
-    const attempts = imageLike
-      ? [{ msgtype: 'm.image', extra: { info } }, { msgtype: 'm.file', extra: { 'm.file': info } }]
-      : [{ msgtype: 'm.file', extra: { 'm.file': info } }];
+    const attempts = imageLike ? ['m.image', 'm.file'] : ['m.file'];
     let lastError = null;
-    for (const attempt of attempts) {
-      const content = { ...baseContent, msgtype: attempt.msgtype, ...attempt.extra };
+    for (const msgtype of attempts) {
+      signal?.throwIfAborted();
+      const content = { ...baseContent, msgtype, info };
       applyMatrixRelations(content, { threadId });
       try {
-        await this.#sendRoomEvent(roomId, 'm.room.message', content);
-        return { sent: true, msgtype: attempt.msgtype };
+        if (encryption && (!this.#crypto || this.#api !== api)) {
+          throw Object.assign(new Error('Matrix encryption is no longer available.'), { code: 'artifact-provider-unavailable' });
+        }
+        await this.#sendRoomEvent(roomId, 'm.room.message', content, { signal });
+        return { sent: true, msgtype };
       } catch (error) {
         lastError = error;
         if (!(error instanceof MatrixApiError) || (error.code !== 'matrix-rejected' && error.code !== 'matrix-forbidden')) {

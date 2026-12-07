@@ -57,7 +57,7 @@ import {
   harnessQuestionText,
   validHarnessQuestion,
 } from './harness-question.mjs';
-import { deliverOutboundArtifacts, isVoicePresentation } from './semantic/artifact-delivery.mjs';
+import { deliverOutboundArtifacts, isVoicePresentation, sendBotAttachment } from './semantic/artifact-delivery.mjs';
 import {
   hasReplyReference,
   promptContentForInboundMessage,
@@ -715,6 +715,10 @@ export class TextHarnessBridge {
   sendProactiveText(target, text, { signal } = {}) {
     signal?.throwIfAborted();
     return this.#bot.sendText(target, text);
+  }
+
+  sendProactiveAttachment(target, file, options) {
+    return sendBotAttachment(this.#bot, target, file, options);
   }
 
   async #deliverArtifacts(target, replyTo, artifacts = [], baseReceipt, {

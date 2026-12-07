@@ -1,4 +1,5 @@
 import test, { after } from 'node:test';
+import { createDecipheriv, createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -880,6 +881,38 @@ test('a live crypto engine decrypts inbound megolm traffic, seals outbound sends
 
     await context.stop();
     ok(engine.stopped, 'stopping the runtime stops the crypto engine');
+  } finally {
+    await context.stop();
+  }
+});
+
+test('proactive Matrix attachments to an encrypted thread upload only ciphertext', async () => {
+  const { engine, store } = cryptoStub();
+  const uploads = [];
+  const api = createFakeApi({ overrides: {
+    getRoomStateEvent: async () => ({ algorithm: 'm.megolm.v1.aes-sha2' }),
+    uploadMedia: async (bytes, options) => {
+      uploads.push({ bytes, options });
+      return 'mxc://example.org/ciphertext';
+    },
+  } });
+  const context = await createContext({ cryptoStore: store, createCrypto: () => engine, api });
+  try {
+    await context.runtime.start();
+    const plain = Buffer.from('private chart bytes');
+    await context.runtime.sendProactiveAttachment({
+      kind: 'thread', route: { roomId: '!enc:example.org', threadId: '$thread:example.org' },
+    }, { bytes: plain, fileName: 'chart.png', mediaType: 'image/png' });
+    deepStrictEqual(uploads.length, 1);
+    deepStrictEqual(uploads[0].options, { mediaType: 'application/octet-stream' });
+    const content = engine.encrypts.at(-1).content;
+    deepStrictEqual(content.msgtype, 'm.image');
+    deepStrictEqual(content['m.relates_to'].event_id, '$thread:example.org');
+    deepStrictEqual(content.url, undefined);
+    deepStrictEqual(content.file.hashes.sha256, createHash('sha256').update(uploads[0].bytes).digest('base64').replace(/=+$/, ''));
+    const decipher = createDecipheriv('aes-256-ctr', Buffer.from(content.file.key.k, 'base64url'), Buffer.from(content.file.iv, 'base64'));
+    deepStrictEqual(Buffer.concat([decipher.update(uploads[0].bytes), decipher.final()]), plain);
+    deepStrictEqual(api.calls.filter((call) => call.op === 'send').at(-1).type, 'm.room.encrypted');
   } finally {
     await context.stop();
   }

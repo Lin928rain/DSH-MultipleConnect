@@ -333,13 +333,30 @@ export class EmailController {
   }
 
   async sendProactiveText(botId, target, text, options = {}) {
+    return this.#sendProactive('sendProactiveText', botId, target, text, options);
+  }
+
+  async sendProactiveAttachment(botId, target, file, options = {}) {
+    return this.#sendProactive('sendProactiveAttachment', botId, target, file, options);
+  }
+
+  async #sendProactive(method, botId, target, payload, options) {
     const runtime = this.#runtimes.get(botId);
     if (!runtime) {
       const error = new Error(t('邮箱尚未连接'));
       error.code = 'bot-not-connected';
       throw error;
     }
-    return runtime.sendProactiveText(target, text, options);
+    if (method === 'sendProactiveAttachment') {
+      if (typeof runtime[method] !== 'function') throw Object.assign(
+        new Error('Email attachment delivery is unavailable.'), { code: 'artifact-provider-unavailable' },
+      );
+      await options.beforeSend?.();
+      if (runtime !== this.#runtimes.get(botId)) throw Object.assign(
+        new Error('Email connection changed while preparing the attachment.'), { code: 'account-changed' },
+      );
+    }
+    return runtime[method](target, payload, options);
   }
 
   async deleteBot(botId) {

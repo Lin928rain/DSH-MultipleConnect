@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -796,6 +796,45 @@ test('Snowluma transport uses authenticated OneBot frames and associates respons
     await Promise.resolve();
     assert.deepEqual(received, [{ post_type: 'message' }]);
   } finally { socket.close(); }
+});
+
+test('Snowluma sends proactive images and files to saved external QQ targets', async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-snowluma-send-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  await writeFile(join(workspace, 'image.png'), 'img');
+  await writeFile(join(workspace, 'report.txt'), 'file');
+  const calls = [];
+  class Socket extends EventTarget {
+    readyState = 1;
+    send(value) {
+      const { action, params, echo } = JSON.parse(value);
+      calls.push({ action, params });
+      this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ echo, status: 'ok', retcode: 0 }) }));
+    }
+    close() {}
+  }
+  const store = new ConnectStore(':memory:');
+  const { host } = hostFixture();
+  const service = createDeliveryService();
+  const runtime = createMultipleConnect({}, {}, service, { store, host });
+  const manager = createSnowlumaManager({ ctx: {}, config: {}, runtime, deliveryService: service, logger: console, Socket });
+  try {
+    const { botId } = manager.configure({
+      name: 'QQ', url: 'ws://127.0.0.1:3001', users: ['20'], groups: ['30'],
+    });
+    await service.createTarget(botId, { targetId: 'contact', name: 'Contact', kind: 'user', route: { chatId: '20' } });
+    await service.createTarget(botId, { targetId: 'group', name: 'Group', kind: 'group', route: { chatId: '30' } });
+    const options = { workspace, authorize: () => true };
+    await service.sendAttachment(botId, 'contact', 'image.png', options);
+    await service.sendAttachment(botId, 'group', 'report.txt', options);
+    assert.deepEqual(calls, [
+      { action: 'send_private_msg', params: { user_id: 20, message: [{ type: 'image', data: { file: 'base64://aW1n' } }] } },
+      { action: 'upload_group_file', params: { group_id: 30, file: 'base64://ZmlsZQ==', name: 'report.txt' } },
+    ]);
+  } finally {
+    await manager.close();
+    await runtime.close();
+  }
 });
 
 test('Snowluma steers and interrupts only turns started by that exact chat, otherwise queues', async () => {

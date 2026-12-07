@@ -688,6 +688,14 @@ export class MultiBotDshFeishuController {
   }
 
   async sendProactiveText(botId, target, text, options = {}) {
+    return this.#sendProactive('sendProactiveText', botId, target, text, options);
+  }
+
+  async sendProactiveAttachment(botId, target, file, options = {}) {
+    return this.#sendProactive('sendProactiveAttachment', botId, target, file, options);
+  }
+
+  async #sendProactive(method, botId, target, payload, options) {
     const checked = options.expectedFingerprint !== undefined;
     this.#assertOpen(checked ? 'capability-unavailable' : undefined);
     return this.#withBotTransition(botId, async () => {
@@ -708,12 +716,13 @@ export class MultiBotDshFeishuController {
       }
       const runtime = this.#runtimes.get(botId);
       if (!isConnected(connectionStatus(runtime))
-        || typeof runtime.sendProactiveText !== 'function') {
+        || typeof runtime[method] !== 'function') {
         const error = new Error('飞书机器人尚未连接');
         error.code = 'bot-not-connected';
         throw error;
       }
-      return runtime.sendProactiveText(target, text, options);
+      if (method === 'sendProactiveAttachment') await options.beforeSend?.();
+      return runtime[method](target, payload, options);
     });
   }
 

@@ -332,6 +332,12 @@ export function createDeliveryAdapter({ channel, workspaces, coreController, sta
       const result = await coreController.sendProactiveText(botId, normalized, text, options);
       return options.receipt === true ? result : { sent: true };
     },
+    ...(typeof coreController.sendProactiveAttachment === 'function' ? {
+      sendAttachment(botId, target, file, options) {
+        const normalized = normalizeDeliveryTarget(channel, targetWithoutSessionSync(target));
+        return coreController.sendProactiveAttachment(botId, normalized, file, options);
+      },
+    } : {}),
     async setSessionSync(botId, targetId, enabled) {
       if (typeof workspaces.setDeliveryTargetSessionSync !== 'function') {
         throw sessionSyncUnavailable();

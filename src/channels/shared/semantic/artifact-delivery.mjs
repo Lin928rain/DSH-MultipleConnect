@@ -21,6 +21,10 @@ function isAbort(error, signal) {
     || error?.code === 'ABORT_ERR';
 }
 
+function cannotRetry(error, signal) {
+  return isAbort(error, signal) || ['artifact-delivery-uncertain', 'send-result-unknown'].includes(error?.code);
+}
+
 function providerIds(value) {
   if (Array.isArray(value)) {
     return [...new Set(value
@@ -62,7 +66,7 @@ function isImageCandidate(file) {
   return mediaType.startsWith('image/');
 }
 
-async function sendMaterializedArtifact(file, {
+export async function sendMaterializedArtifact(file, {
   sendFile,
   sendImage,
   sendAnimation,
@@ -90,7 +94,7 @@ async function sendMaterializedArtifact(file, {
           result: await sendVoice(file),
         };
       } catch (error) {
-        if (isAbort(error, signal) || error?.code === 'artifact-delivery-uncertain') {
+        if (cannotRetry(error, signal)) {
           throw error;
         }
       }
@@ -112,7 +116,7 @@ async function sendMaterializedArtifact(file, {
           result: await sendAnimation(file),
         };
       } catch (error) {
-        if (isAbort(error, signal) || error?.code === 'artifact-delivery-uncertain') {
+        if (cannotRetry(error, signal)) {
           throw error;
         }
       }
@@ -124,7 +128,7 @@ async function sendMaterializedArtifact(file, {
           result: await sendImage(file),
         };
       } catch (error) {
-        if (isAbort(error, signal) || error?.code === 'artifact-delivery-uncertain') {
+        if (cannotRetry(error, signal)) {
           throw error;
         }
       }
@@ -146,7 +150,7 @@ async function sendMaterializedArtifact(file, {
           result: await sendImage(file),
         };
       } catch (error) {
-        if (isAbort(error, signal) || error?.code === 'artifact-delivery-uncertain') {
+        if (cannotRetry(error, signal)) {
           throw error;
         }
       }
@@ -168,7 +172,7 @@ async function sendMaterializedArtifact(file, {
         result: await sendVoice(file),
       };
     } catch (error) {
-      if (isAbort(error, signal) || error?.code === 'artifact-delivery-uncertain') {
+      if (cannotRetry(error, signal)) {
         throw error;
       }
     }
@@ -183,7 +187,7 @@ async function sendMaterializedArtifact(file, {
           result: await sendAnimation(file),
         };
       } catch (error) {
-        if (isAbort(error, signal) || error?.code === 'artifact-delivery-uncertain') {
+        if (cannotRetry(error, signal)) {
           throw error;
         }
       }
@@ -195,7 +199,7 @@ async function sendMaterializedArtifact(file, {
           result: await sendImage(file),
         };
       } catch (error) {
-        if (isAbort(error, signal) || error?.code === 'artifact-delivery-uncertain') {
+        if (cannotRetry(error, signal)) {
           throw error;
         }
       }
@@ -208,7 +212,7 @@ async function sendMaterializedArtifact(file, {
         result: await sendImage(file),
       };
     } catch (error) {
-      if (isAbort(error, signal) || error?.code === 'artifact-delivery-uncertain') {
+      if (cannotRetry(error, signal)) {
         throw error;
       }
     }
@@ -221,6 +225,19 @@ async function sendMaterializedArtifact(file, {
     presentation: 'file',
     result: await sendFile(file),
   };
+}
+
+export function sendBotAttachment(bot, target, file, { signal } = {}) {
+  const sender = (method) => typeof bot[method] === 'function'
+    ? (attachment) => bot[method](target, attachment, { signal })
+    : undefined;
+  return sendMaterializedArtifact(file, {
+    sendFile: sender('sendFile'),
+    sendImage: sender('sendImage'),
+    sendAnimation: sender('sendAnimation'),
+    sendVoice: sender('sendVoice'),
+    signal,
+  });
 }
 
 /**

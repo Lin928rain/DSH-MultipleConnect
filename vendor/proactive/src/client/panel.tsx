@@ -334,6 +334,7 @@ export function ProactivePanel(props: ProactivePanelProps): React.ReactElement {
         <CreateForm form={form} setForm={setForm} showForm={showForm} setShowForm={setShowForm} busy={busy}
           copy={copy} editing={editingId !== null} knownSessions={knownSessions}
           knownWorkspaces={knownWorkspaces} knownPresets={snapshot?.presets} defaultWorkspaceId={defaultWorkspaceId}
+          ptcProjects={snapshot?.ptcProjects}
           onSubmit={() => { void (editingId !== null ? submitEdit() : submitCreate()); }} />
       ) : null}
 

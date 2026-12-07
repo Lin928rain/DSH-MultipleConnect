@@ -85,6 +85,7 @@ export async function apply(ctx: Context, integration: {
   isMain?: (sessionId: string) => boolean;
   deliveryNote?: WakeDriverDeps["deliveryNote"];
   archived?: (sessionId: string) => boolean;
+  ptc?: WakeDriverDeps["ptc"];
 } = {}): Promise<() => Promise<void>> {
   ctx.logger.info("dsh-proactive: applying (trace).");
   const config = resolveConfig(integration.dataDir);
@@ -156,6 +157,7 @@ export async function apply(ctx: Context, integration: {
   });
 
   const driver = new WakeDriver({
+    ptc: integration.ptc,
     // The facade describes the LIVE 0.1.7 factory contract (setup receives
     // (agentCtx, agent)); the dev-mirror dsh-agent@0.1.1-rc.2 types AgentSetup
     // with one argument, so the registry no longer satisfies it structurally.
@@ -179,6 +181,12 @@ export async function apply(ctx: Context, integration: {
     store,
     config,
     runWake: async (alarm) => {
+      if (alarm.ptcCheckpoint) {
+        if (alarm.ptcCheckpoint.stage === "done" && alarm.execution?.mode === "script_then_agent" && integration.archived?.(alarm.ptcCheckpoint.sessionId)) {
+          return { outcome: "failed", retry: false, error: "The script completed but its target Session was archived.", sessionId: alarm.ptcCheckpoint.sessionId };
+        }
+        return driver.fire(alarm);
+      }
       const target = alarm.target;
       if ((target.mode === "resume" || target.mode === "fork") && "sessionId" in target) {
         if (target.sessionId === CURRENT_MAIN) {
@@ -220,6 +228,7 @@ export async function apply(ctx: Context, integration: {
       now: () => Date.now(),
       resolveWorkspace,
       isMain: integration.isMain,
+      ptcReady: integration.ptc?.available,
       sessionEvents: sessionEventsOf(ctx),
       log: hostLog,
       syncNow: requestSync
@@ -244,6 +253,8 @@ export async function apply(ctx: Context, integration: {
     sessionEvents: sessionEventsOf(ctx),
     resolveWorkspace,
     isMain: integration.isMain,
+    ptcCatalog: integration.ptc?.catalog,
+    ptcReady: integration.ptc?.available,
     // Schedule-file handles: an immediate pass on create/edit/pause, plus the
     // last pass's summary for the panel's diagnostics block.
     syncNow: requestSync,

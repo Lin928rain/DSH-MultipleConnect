@@ -56,6 +56,7 @@ export interface ToolServices {
   config: ProactiveConfig;
   driver: WakeDriver;
   scheduler: ProactiveScheduler;
+  ptcReady?: () => boolean;
   now: () => number;
   /**
    * Create-side workspace argument wiring (target_workspace_path / default ->
@@ -109,6 +110,11 @@ const ALARM_VIEW_SCHEMA: ValueSchemaSpec = {
     targetModel: { type: "string" },
     respectQuietHours: { type: "boolean", required: true },
     prompt: { type: "string", required: true },
+    execution: { type: "object", additionalProperties: false, properties: {
+      mode: { type: "string", required: true, enum: ["script", "script_then_agent"] },
+      name: { type: "string", required: true },
+      project: { type: "string" }
+    } },
     nextDueAt: { type: "string", required: true },
     state: { type: "string", required: true, enum: ["scheduled", "overdue", "in-flight", "completed", "cancelled", "failed", "paused"] },
     deliveryMode: { type: "string", required: true, const: "host" },
@@ -196,12 +202,14 @@ function sessionCwdOf(agent: Agent): string | undefined {
 const ALARM_SPEC_PARAMETERS: ParameterSchemaSpec = {
   prompt: {
     type: "string",
-    required: true,
     description:
-      "What the wake turn should do, in the user's language and context. Always required. For general heartbeat or periodic check-in alarms without custom instructions, use the recommended default prompt: '" +
+      "What the wake turn should do, in the user's language and context. Optional for script-only alarms. For general heartbeat or periodic check-in alarms without custom instructions, use the recommended default prompt: '" +
       DEFAULT_WAKE_PROMPT +
       "'."
   },
+  execution_mode: { type: "string", enum: ["agent", "script", "script_then_agent"], description: "Default agent wakes the target. script runs a saved PTCWork script without a model turn. script_then_agent wakes the target after the script succeeds." },
+  ptc_script: { type: "string", description: "Saved PTCWork script name. Required for either script mode. The target preset must use the PTCWork executor." },
+  ptc_project: { type: "string", description: "Optional PTCWork source project ID. Defaults to the target session's project." },
   at: {
     oneOf: [
       { type: "string", description: "Strict RFC 3339 date-time with explicit zone, e.g. 2026-09-01T09:30:00+08:00." },
@@ -232,7 +240,7 @@ export function proactiveToolDefinitions(agent: Agent, services: ToolServices): 
   return [
         defineTool({
           name: "proactive_set",
-          description: "Create one host-level alarm for this session. Supply exactly one selector: a positive safe-integer after_seconds delay, an explicit-zone 'at' date-time, every_seconds of at least 300 for a fixed-rate repeat, a five-field cron expression (minute hour day-of-month month day-of-week), or schedule_file for a schedule-file handle (the fourth alarm type; it never wakes on its own but materializes one child alarm per file entry — see that parameter). respect_quiet_hours=false means user-requested: fires inside quiet hours and ignores the daily budget. The prompt is the user's instruction and is always required (for a schedule_file handle it is the default prompt for entries that carry none). The alarm fires even when the target session is cold; the wake turn is framed so the model can stay silent.",
+          description: "Create one host-level alarm for this session. Supply exactly one selector: after_seconds, at, every_seconds, cron, or schedule_file. The alarm can wake the Agent, run a saved PTCWork script, or run the script and wake the Agent on success. A wake requires a prompt. A schedule-file handle supplies defaults to its child alarms. The target session can be cold.",
           parameters: ALARM_SPEC_PARAMETERS,
           output: {
             schema: { oneOf: [ALARM_VIEW_SCHEMA, ERROR_SCHEMA] },
@@ -280,6 +288,7 @@ export function proactiveToolDefinitions(agent: Agent, services: ToolServices): 
             }
             const shape = validateCreateArgs(wired, defaultAlarmTarget(wired, agent.session.id, services.isMain));
             if (isToolError(shape)) return shape;
+            if (shape.execution && !services.ptcReady?.()) return { code: "invalid_action", message: "Scheduled scripts require an active DSH-PTCWork 0.2.1 or later." } as ToolError;
             if (services.store.corrupt) return { code: "corrupt_store", message: "The alarm store is corrupt; fix or remove alarms.json." } as ToolError;
             const built = buildAlarm(agent.session.id, shape, services.now());
             if (isToolError(built)) return built;
@@ -369,7 +378,7 @@ export function proactiveToolDefinitions(agent: Agent, services: ToolServices): 
 
         defineTool({
           name: "proactive_update",
-          description: "Replace one active host-level alarm's full spec by its exact id — any owner, including alarms created by other sessions (ids via proactive_list all=true). Same dialect as proactive_set: the prompt and exactly one selector are always required, and every given field replaces the old value (a field you omit falls back to its dialect default, NOT to the old value — read the current spec from proactive_list first). The id, owning session, creation time, and run history are preserved; a paused alarm is resumed. Cannot edit in-flight, completed, cancelled, or failed alarms.",
+          description: "Replace one active host-level alarm's spec by exact id. Read the current spec with proactive_list first. Supply the schedule and execution fields as for proactive_set. The id, owning session, creation time, and run history are preserved. The update resumes a paused alarm.",
           parameters: {
             id: { type: "string", required: true, description: "Exact alarm id to update." },
             ...ALARM_SPEC_PARAMETERS,
@@ -391,7 +400,7 @@ export function proactiveToolDefinitions(agent: Agent, services: ToolServices): 
             if (current === undefined) {
               return { code: "not_found", message: "No alarm with id " + id + "." } as ToolError;
             }
-            if (current.status === "in-flight" || current.status === "completed" || current.status === "cancelled" || current.status === "failed") {
+            if (current.ptcCheckpoint || current.status === "in-flight" || current.status === "completed" || current.status === "cancelled" || current.status === "failed") {
               return { code: "invalid_action", message: "Alarm " + id + " cannot be edited in its current state." } as ToolError;
             }
             if (current.declared !== undefined) {
@@ -468,6 +477,7 @@ export function proactiveToolDefinitions(agent: Agent, services: ToolServices): 
             }
             const shape = validateCreateArgs(wired, current.ownerSessionId);
             if (isToolError(shape)) return shape;
+            if (shape.execution && !services.ptcReady?.()) return { code: "invalid_action", message: "Scheduled scripts require an active DSH-PTCWork 0.2.1 or later." } as ToolError;
             const built = buildAlarm(current.ownerSessionId, shape, services.now());
             if (isToolError(built)) return built;
             // Keep identity + run history; replace the trigger-facing fields.

@@ -1,3 +1,4 @@
+import { sendMaterializedArtifact } from '../shared/semantic/artifact-delivery.mjs';
 import { atConnectionStage, createConnectionDiagnostics } from '../shared/connection-error.mjs';
 import { createDingtalkApi } from './dingtalk-api.mjs';
 import {
@@ -454,6 +455,39 @@ export class DingtalkRuntime {
   }
 
   async sendProactiveText(target, text, { signal } = {}) {
+    const route = this.#proactiveTarget(target);
+    signal?.throwIfAborted();
+    try {
+      await this.#api.sendRobotText({
+        clientId: this.#config.clientId,
+        clientSecret: this.#clientSecret,
+        target: route,
+        text,
+        signal: signal ?? this.#abortController.signal,
+      });
+    } catch (cause) {
+      if (cause?.code !== 'send-rejected') throw cause;
+      const error = new Error('DingTalk rejected the proactive delivery target', { cause });
+      error.code = 'target-rejected';
+      throw error;
+    }
+    return { sent: true };
+  }
+
+  async sendProactiveAttachment(target, file, { signal } = {}) {
+    const route = this.#proactiveTarget(target);
+    const activeSignal = signal
+      ? AbortSignal.any([signal, this.#abortController.signal]) : this.#abortController.signal;
+    const send = (method) => (item) => this.#api[method]({
+      clientId: this.#config.clientId, clientSecret: this.#clientSecret,
+      target: route, file: item, signal: activeSignal,
+    });
+    return sendMaterializedArtifact(file, {
+      sendImage: send('sendImage'), sendFile: send('sendFile'), signal: activeSignal,
+    });
+  }
+
+  #proactiveTarget(target) {
     const userId = typeof target?.route?.userId === 'string'
       ? target.route.userId.trim() : '';
     const openConversationId = typeof target?.route?.openConversationId === 'string'
@@ -470,26 +504,11 @@ export class DingtalkRuntime {
       error.code = 'bot-not-connected';
       throw error;
     }
-    signal?.throwIfAborted();
-    try {
-      await this.#api.sendRobotText({
-        clientId: this.#config.clientId,
-        clientSecret: this.#clientSecret,
-        target: {
-          type: target.kind,
-          robotCode: this.#config.clientId,
-          ...(target.kind === 'user' ? { userId } : { openConversationId }),
-        },
-        text,
-        signal: signal ?? this.#abortController.signal,
-      });
-    } catch (cause) {
-      if (cause?.code !== 'send-rejected') throw cause;
-      const error = new Error('DingTalk rejected the proactive delivery target', { cause });
-      error.code = 'target-rejected';
-      throw error;
-    }
-    return { sent: true };
+    return {
+      type: target.kind,
+      robotCode: this.#config.clientId,
+      ...(target.kind === 'user' ? { userId } : { openConversationId }),
+    };
   }
 
   #pendingSenders() {

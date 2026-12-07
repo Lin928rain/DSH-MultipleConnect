@@ -1,7 +1,8 @@
+import { sendMaterializedArtifact } from '../shared/semantic/artifact-delivery.mjs';
 import { createConnectionDiagnostics, atConnectionStage } from '../shared/connection-error.mjs';
 import { WSAuthFailureError, WSClient, WSReconnectExhaustedError } from '@wecom/aibot-node-sdk';
 
-import { createWecomBridgeStatus, WecomHarnessBridge } from './wecom-bridge.mjs';
+import { createWecomBridgeStatus, sendWecomFile, sendWecomImage, WecomHarnessBridge } from './wecom-bridge.mjs';
 import { sendRememberedConnectionTest } from '../shared/connection-test.mjs';
 import { t } from '../shared/i18n.mjs';
 
@@ -250,6 +251,25 @@ export class WecomRuntime {
   }
 
   async sendProactiveText(target, text, { signal } = {}) {
+    const chatId = this.#proactiveTarget(target);
+    signal?.throwIfAborted();
+    await this.#client.sendMessage(chatId, {
+      msgtype: 'markdown',
+      markdown: { content: text },
+    });
+    return { sent: true };
+  }
+
+  async sendProactiveAttachment(target, file, { signal } = {}) {
+    const chatId = this.#proactiveTarget(target);
+    return sendMaterializedArtifact(file, {
+      sendImage: (item) => sendWecomImage(this.#client, chatId, item, { signal }),
+      sendFile: (item) => sendWecomFile(this.#client, chatId, item, { signal }),
+      signal,
+    });
+  }
+
+  #proactiveTarget(target) {
     const chatId = typeof target?.route?.chatId === 'string'
       ? target.route.chatId.trim() : '';
     if ((target?.kind !== 'user' && target?.kind !== 'group') || !chatId) {
@@ -262,12 +282,7 @@ export class WecomRuntime {
       error.code = 'bot-not-connected';
       throw error;
     }
-    signal?.throwIfAborted();
-    await this.#client.sendMessage(chatId, {
-      msgtype: 'markdown',
-      markdown: { content: text },
-    });
-    return { sent: true };
+    return chatId;
   }
 
   async #stopActive() {

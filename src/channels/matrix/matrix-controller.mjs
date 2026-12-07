@@ -215,12 +215,26 @@ export class MatrixController {
   }
 
   async sendProactiveText(botId, target, text, options = {}) {
+    return this.#sendProactive('sendProactiveText', botId, target, String(text ?? ''), options);
+  }
+
+  async sendProactiveAttachment(botId, target, file, options = {}) {
+    return this.#sendProactive('sendProactiveAttachment', botId, target, file, options);
+  }
+
+  async #sendProactive(method, botId, target, payload, options) {
     this.#requireId(botId);
     const runtime = this.#runtimes.get(botId);
-    if (!runtime?.status?.ready || typeof runtime.sendProactiveText !== 'function') {
+    if (!runtime?.status?.ready || typeof runtime[method] !== 'function') {
       throw new Error('Matrix bot is not connected for proactive delivery');
     }
-    await runtime.sendProactiveText(target, String(text ?? ''), options);
+    if (method === 'sendProactiveAttachment') {
+      await options.beforeSend?.();
+      if (runtime !== this.#runtimes.get(botId)) throw Object.assign(
+        new Error('Matrix connection changed while preparing the attachment.'), { code: 'account-changed' },
+      );
+    }
+    await runtime[method](target, payload, options);
     return { sent: true };
   }
 

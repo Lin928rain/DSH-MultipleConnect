@@ -55,7 +55,7 @@ import type { Agent, AgentOptions, ModelSelection, ModelSelectionRef } from "@de
 import { installModelSelection } from "@deepseek-ai/dsh-agent";
 import type { EpochHeader, SessionEvent, SessionHeader } from "@deepseek-ai/dsh-session";
 import { randomUUID } from "node:crypto";
-import { DEFAULT_COMPACTION, targetSourceOf, type Alarm, type AlarmCompaction, type AlarmTarget, type RunDecision } from "./domain.js";
+import { DEFAULT_COMPACTION, targetSourceOf, type Alarm, type AlarmCompaction, type AlarmExecution, type AlarmTarget, type PtcCheckpoint, type RunDecision } from "./domain.js";
 import type { ProactiveStore } from "./store.js";
 import type { ProactiveConfig } from "./config.js";
 import { analyzeWakeTurn, type MinimalEvent } from "./observer.js";
@@ -88,7 +88,7 @@ export interface WakeAnalysisResult {
 export type WakeFireResult =
   | { outcome: "ok"; analysis: WakeAnalysisResult; /** The session the wake actually ran in. */ sessionId: string }
   | { outcome: "busy" }
-  | { outcome: "failed"; error: string; sessionId?: string }
+  | { outcome: "failed"; error: string; sessionId?: string; retry?: false }
   /** Nothing to wake (workspace/preset source resolved to no eligible session): the scheduler records a skip and advances — no retry, no budget. */
   | { outcome: "skipped"; skipReason: string }
   /** min_idle gate not satisfied yet: the scheduler re-arms at deferUntilMs with no record, no retry count, and no budget cost. */
@@ -190,6 +190,7 @@ export interface AgentHandleLike {
 
 export interface WakeDriverDeps {
   deliveryNote?: (session: unknown, frameId: string) => Promise<string | undefined>;
+  ptc?: ScheduledPtc;
   agents: AgentsFacade;
   /** Persisted-session reader for forking from cold parents (optional: fork degrades to failed when absent). */
   sessionPersistence?: SessionInspectLike;
@@ -205,6 +206,26 @@ export interface WakeDriverDeps {
   config: ProactiveConfig;
   now?: () => number;
   log: (level: "info" | "warn" | "error", message: string) => void;
+}
+
+export interface PtcProject {
+  id: string;
+  path: string;
+  scripts: readonly { name: string; description: string }[];
+}
+
+export interface ScheduledPtc {
+  available(): boolean;
+  catalog(): readonly PtcProject[] | undefined;
+  prepare(agent: Agent, script: AlarmExecution): {
+    revision: string;
+    run(signal: AbortSignal): Promise<string>;
+  };
+}
+
+function ptcNote(alarm: Alarm, checkpoint: PtcCheckpoint): string {
+  return "PTC " + alarm.execution?.name + " (" + checkpoint.revision + ")"
+    + ("output" in checkpoint && checkpoint.output ? "\n" + checkpoint.output : "");
 }
 
 /**
@@ -410,6 +431,7 @@ export class WakeDriver {
    * Returns null when the wake may proceed.
    */
   private idleGate(alarm: Alarm, sessionId: string): WakeFireResult | null {
+    if (alarm.ptcCheckpoint !== undefined) return null;
     const minIdleSeconds = alarm.minIdleSeconds ?? 0;
     if (minIdleSeconds <= 0) return null;
     const live = this.deps.agents.get(sessionId);
@@ -422,8 +444,48 @@ export class WakeDriver {
     return { outcome: "defer", deferUntilMs: Math.max(idleAt, now + MIN_IDLE_RECHECK_MS) };
   }
 
+  private async checkpoint(alarm: Alarm, checkpoint: PtcCheckpoint): Promise<void> {
+    const current = this.deps.store.getAlarm(alarm.id);
+    if (current?.status !== "in-flight") throw new Error("The alarm is no longer in flight.");
+    this.deps.store.replaceAlarm({ ...current, ptcCheckpoint: checkpoint });
+    await this.deps.store.persist();
+  }
+
+  private async runPtc(alarm: Alarm, agent: Agent, sessionId: string): Promise<PtcCheckpoint | WakeFireResult> {
+    const execution = alarm.execution!;
+    const ptc = this.deps.ptc;
+    if (!ptc) return { outcome: "failed", error: "Scheduled PTC scripts are unavailable.", sessionId, retry: false };
+    let claimed = false;
+    try {
+      return await agent.runMaintenance(async (signal) => {
+        claimed = true;
+        const prepared = ptc.prepare(agent, execution);
+        const running = { stage: "running", sessionId, revision: prepared.revision } as const;
+        await this.checkpoint(alarm, running);
+        const output = await prepared.run(AbortSignal.any([signal, AbortSignal.timeout(300_000)]));
+        const completed = { ...running, stage: "done", output } as const;
+        await this.checkpoint(alarm, completed);
+        return completed;
+      });
+    } catch (error) {
+      if (!claimed) return { outcome: "busy" };
+      const current = this.deps.store.getAlarm(alarm.id)?.ptcCheckpoint;
+      const detail = error instanceof Error ? error.message : String(error);
+      return { outcome: "failed", error: current ? ptcNote(alarm, current) + "\n" + detail : detail, sessionId, retry: false };
+    }
+  }
+
   /** Deliver the framed wake to `agent` and analyze the settled turn. */
   private async drive(alarm: Alarm, agent: Agent, actualSessionId: string, presence: UserPresence): Promise<WakeFireResult> {
+    let script = alarm.ptcCheckpoint;
+    if (alarm.execution && !script) {
+      const result = await this.runPtc(alarm, agent, actualSessionId);
+      if ("outcome" in result) return result;
+      script = result;
+    }
+    if (alarm.execution?.mode === "script" && script?.stage === "done") {
+      return { outcome: "ok", sessionId: actualSessionId, analysis: { decision: "no_reply", budgetDelta: 0, note: ptcNote(alarm, script) } };
+    }
     const now = this.deps.now?.() ?? Date.now();
     const firedAt = new Date(now);
     const startIndex = agent.session.seq;
@@ -431,17 +493,24 @@ export class WakeDriver {
       alarm,
       quiet: isInQuietHours(now, this.deps.config),
       now: firedAt,
-      userPresence: presence
+      userPresence: presence,
+      ...(script?.stage === "done" ? { ptcOutput: script.output } : {})
     };
     const message = createFramingMessage(context);
     let claimed = false;
+    let entered = false;
     try {
-      claimed = await agent.runMaintenance(() => {
+      claimed = await agent.runMaintenance(async () => {
+        entered = true;
+        if (script?.stage === "done") await this.checkpoint(alarm, { ...script, stage: "wake_queued" });
         agent.followup(message);
-        return Promise.resolve(true);
+        return true;
       });
-    } catch (_busy) {
-      claimed = false;
+    } catch (error) {
+      if (entered && script) {
+        const detail = error instanceof Error ? error.message : String(error);
+        return { outcome: "failed", error: ptcNote(alarm, script) + "\n" + detail, sessionId: actualSessionId, retry: false };
+      }
     }
     if (!claimed) return { outcome: "busy" };
     await agent.whenIdle();
@@ -462,7 +531,7 @@ export class WakeDriver {
       }
     }
     const deliveryNote = await this.deps.deliveryNote?.(agent.session, message.id);
-    const note = [analysis.note, deliveryNote].filter(Boolean).join(". ");
+    const note = [script && ptcNote(alarm, script), analysis.note, deliveryNote].filter(Boolean).join("\n");
     return {
       outcome: "ok",
       sessionId: actualSessionId,
@@ -478,6 +547,16 @@ export class WakeDriver {
   }
 
   async fire(alarm: Alarm): Promise<WakeFireResult> {
+    const checkpoint = alarm.ptcCheckpoint;
+    if (checkpoint?.stage === "running" || checkpoint?.stage === "wake_queued") {
+      return { outcome: "failed", error: ptcNote(alarm, checkpoint) + "\nInterrupted " + checkpoint.stage + " phase. Review the previous run before running it again.", sessionId: checkpoint.sessionId, retry: false };
+    }
+    if (checkpoint?.stage === "done") {
+      if (alarm.execution?.mode === "script") {
+        return { outcome: "ok", sessionId: checkpoint.sessionId, analysis: { decision: "no_reply", budgetDelta: 0, note: ptcNote(alarm, checkpoint) } };
+      }
+      alarm = { ...alarm, target: { mode: "resume", sourceType: "session", sessionId: checkpoint.sessionId } };
+    }
     if (this.inflightByAlarm.has(alarm.id)) return { outcome: "busy" };
     this.inflightByAlarm.add(alarm.id);
     let ownedHandle: AgentHandleLike | null = null;
@@ -768,7 +847,10 @@ export class WakeDriver {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.deps.log("warn", "wake failed for alarm " + alarm.id + ": " + message);
-      return { outcome: "failed", error: message, ...(actualSessionId !== "" ? { sessionId: actualSessionId } : {}) };
+      const phase = alarm.execution ? this.deps.store.getAlarm(alarm.id)?.ptcCheckpoint : undefined;
+      return { outcome: "failed", error: phase ? ptcNote(alarm, phase) + "\n" + message : message,
+        ...(phase?.stage === "running" || phase?.stage === "wake_queued" ? { retry: false } : {}),
+        ...(actualSessionId !== "" ? { sessionId: actualSessionId } : {}) };
     } finally {
       this.inflightByAlarm.delete(alarm.id);
       if (guardSessionId !== "") this.inflightBySession.delete(guardSessionId);

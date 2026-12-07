@@ -16,6 +16,8 @@ import { installOutboundArtifactTool } from '../../src/channels/shared/semantic/
 import { installMessageBreakTool } from '../../src/channels/shared/message-break.mjs';
 import { installNoReplyTool } from '../../src/channels/shared/no-reply.mjs';
 import { installImSendTool } from '../../src/channels/shared/im-send-tool.mjs';
+import { permitsToolSend, ptcWorkInstalled } from './ptc-permissions.mjs';
+import { scheduledPtcIntegration } from './scheduled-ptc.mjs';
 import { installReplyDeliveryTool } from './reply-delivery-tool.mjs';
 import { replyDeliveryTurnKind } from './triggered-reply-delivery.mjs';
 import { installHostLanguage } from './host-language.mjs';
@@ -237,6 +239,7 @@ export function createImHostPlugin(internals = {}) {
               isMain: (id) => runtime.main.current()?.sessionId === id,
               deliveryNote: runtime.triggeredDelivery.alarmNote,
               archived: (id) => proactiveCtx.get('workspaceRegistry', false)?.archivedSessionIds.includes(id),
+              ptc: scheduledPtcIntegration(proactiveCtx),
             });
             proactiveCtx.effect(() => dispose, 'dsh-multiple-connect scheduler');
           } catch (error) {
@@ -245,14 +248,15 @@ export function createImHostPlugin(internals = {}) {
         });
       }
     }
-    const imSend = (botId, targetId, text, options) => {
-      const authorize = () => runtime?.store.settings(botId).toolSend === true;
+    const imSend = (method) => async (botId, targetId, payload, { ptc = false, ...options }) => {
+      const installed = ptc ? await ptcWorkInstalled(ctx) : undefined;
+      const authorize = () => permitsToolSend(runtime?.store.settings(botId), { ptc, installed });
       if (!authorize()) {
-        const error = new Error('Agent tool sending is disabled for this connection.');
+        const error = new Error(ptc ? 'PTC tool sending is disabled for this connection.' : 'Agent tool sending is disabled for this connection.');
         error.code = 'tool-send-disabled';
         throw error;
       }
-      return deliveryService.send(botId, targetId, text, { ...options, authorize });
+      return deliveryService[method](botId, targetId, payload, { ...options, authorize });
     };
     const startTitlePrefix = (titleCtx) => {
       // The installer owns its cleanup through ctx.effect(). Cordis startup
@@ -273,8 +277,8 @@ export function createImHostPlugin(internals = {}) {
       installReplyDeliveryTool(toolCtx, (session) => replyDeliveryTurnKind(ctx.root ?? ctx, session, runtime));
       if (config.messageBreak !== false) installMessageBreakTool(toolCtx);
       if (config.imSendTool !== false) {
-        installImSendTool(toolCtx, { send: imSend });
-        if (runtime) installInboxTools(toolCtx, runtime, deliveryService);
+        installImSendTool(toolCtx, { send: imSend('send'), sendAttachment: imSend('sendAttachment') });
+        if (runtime) installInboxTools(toolCtx, runtime, deliveryService, () => ptcWorkInstalled(ctx));
       }
     };
     if (typeof ctx?.inject === 'function') {

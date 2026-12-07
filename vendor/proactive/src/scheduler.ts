@@ -48,7 +48,7 @@ export interface SchedulerDeps {
    * "skipped" = no eligible destination (nothing was woken): the reason rides along for the run record.
    * "failed" carries the driver's error text so the run record states WHY the wake failed (observability: the cordis warn log is not persisted anywhere).
    */
-  runWake: (alarm: Alarm) => Promise<{ outcome: WakeOutcome; sessionId?: string; skipReason?: string; deferUntilMs?: number; error?: string; analysis?: { decision: RunDecision; budgetDelta: number; note?: string; reasoningSummary?: string; replySummary?: string; noReplyReason?: string } }>;
+  runWake: (alarm: Alarm) => Promise<{ outcome: WakeOutcome; sessionId?: string; skipReason?: string; deferUntilMs?: number; error?: string; retry?: false; analysis?: { decision: RunDecision; budgetDelta: number; note?: string; reasoningSummary?: string; replySummary?: string; noReplyReason?: string } }>;
   now?: () => number;
   /** Uniform(0,1) source for jittered repeats; defaults to Math.random. */
   random?: () => number;
@@ -141,7 +141,7 @@ export class ProactiveScheduler {
     if (!this.bootHandled) {
       this.bootHandled = true;
       if (this.config.bootOverduePolicy !== "fire") {
-        for (const alarm of due) {
+        for (const alarm of due.filter((entry) => entry.ptcCheckpoint === undefined)) {
           const outcome = await this.applyBootOverdue(alarm, now);
           if (outcome === "retry") this.deferRetry(alarm, BUSY_RETRY_MS);
         }
@@ -193,14 +193,14 @@ export class ProactiveScheduler {
   /** Gate + run one due alarm; returns the transition the loop should apply. */
   private async fireOne(alarm: Alarm, now: number): Promise<FireResult> {
     const quiet = isInQuietHours(now, this.config);
-    if (quiet && alarm.respectQuietHours) {
+    if (!alarm.ptcCheckpoint && quiet && alarm.respectQuietHours) {
       return await this.skipPastQuiet(alarm, now);
     }
     if (this.hourlyCapHit(now)) {
       this.deflect(alarm, QUIET_DEFER_MS);
       return "skipped";
     }
-    if (alarm.respectQuietHours) {
+    if (!alarm.ptcCheckpoint && alarm.respectQuietHours) {
       const used = this.deps.store.budgetFor(new Date(now).toISOString().slice(0, 10));
       if (used >= this.config.maxDeliveriesPerDay) {
         await this.recordSkip(alarm, "daily budget exhausted (" + used + "/" + this.config.maxDeliveriesPerDay + ")");
@@ -213,7 +213,8 @@ export class ProactiveScheduler {
     // instead of leaving it scheduled-and-due (which would fire it again).
     const inflight: Alarm = { ...alarm, status: "in-flight", updatedAt: new Date(this.now()).toISOString() };
     this.deps.store.replaceAlarm(inflight);
-    await this.deps.store.persist().catch(() => undefined);
+    if (alarm.execution) await this.deps.store.persist();
+    else await this.deps.store.persist().catch(() => undefined);
     const start = this.now();
     const result = await this.deps.runWake(alarm);
     const elapsed = this.now() - start;
@@ -242,7 +243,7 @@ export class ProactiveScheduler {
       // positionally as the 5th arg once misfiled it into reasoningSummary.
       const reason = result.error !== undefined && result.error !== "" ? ": " + result.error : "";
       await this.recordRun(alarm, "failed", 0, "wake failed (attempt " + attempt + ")" + reason, undefined, undefined, undefined, result.sessionId);
-      if (attempt >= this.config.maxRetriesPerFire) {
+      if (result.retry === false || attempt >= this.config.maxRetriesPerFire) {
         this.retries.delete(alarm.id);
         if (alarm.type === "once") {
           this.terminate(alarm, "failed", "persistent wake failure");
@@ -314,6 +315,8 @@ export class ProactiveScheduler {
   }
 
   private advance(alarm: Alarm, now: number): Alarm {
+    const { ptcCheckpoint: _checkpoint, ...occurrence } = alarm;
+    alarm = occurrence;
     const stamp = new Date(now).toISOString();
     if (alarm.type === "once") {
       return { ...alarm, status: "completed", lastRunAt: stamp, runCount: alarm.runCount + 1, updatedAt: stamp };
@@ -354,7 +357,8 @@ export class ProactiveScheduler {
   }
 
   private terminate(alarm: Alarm, status: "completed" | "cancelled" | "failed", note: string): void {
-    const updated: Alarm = { ...alarm, status, updatedAt: new Date().toISOString() };
+    const { ptcCheckpoint: _checkpoint, ...occurrence } = alarm;
+    const updated: Alarm = { ...occurrence, status, updatedAt: new Date().toISOString() };
     this.deps.store.replaceAlarm(updated);
     void this.deps.store.persist().catch(() => undefined);
     this.deps.log("info", "alarm " + alarm.id + " -> " + status + " (" + note + ")");
@@ -461,7 +465,9 @@ export class ProactiveScheduler {
   }
 
   private deferRetry(alarm: Alarm, delayMs: number): void {
-    const updated: Alarm = { ...alarm, nextDueAt: new Date(this.now() + delayMs).toISOString(), updatedAt: new Date().toISOString() };
+    const current = this.deps.store.getAlarm(alarm.id);
+    if (!current || (current.status !== "scheduled" && current.status !== "in-flight")) return;
+    const updated: Alarm = { ...current, status: "scheduled", nextDueAt: new Date(this.now() + delayMs).toISOString(), updatedAt: new Date().toISOString() };
     this.deps.store.replaceAlarm(updated);
     void this.deps.store.persist().catch(() => undefined);
   }

@@ -1,3 +1,4 @@
+import { sendMaterializedArtifact } from '../shared/semantic/artifact-delivery.mjs';
 import { createWeixinDiagnostics } from './connection-error.mjs';
 import { DEFAULT_WEIXIN_MAX_MESSAGE_CHARS, WeixinApiError, rejectedProviderResponse } from './weixin-api.mjs';
 import {
@@ -412,6 +413,30 @@ export class WeixinRuntime {
   }
 
   async sendProactiveText(target, text, { signal } = {}) {
+    const toUserId = this.#proactiveTarget(target);
+    signal?.throwIfAborted();
+    await this.#sendTrackedText({
+      toUserId,
+      text,
+      signal: signal ?? this.#abortController.signal,
+    });
+    return { sent: true };
+  }
+
+  async sendProactiveAttachment(target, file, { signal } = {}) {
+    const toUserId = this.#proactiveTarget(target);
+    const activeSignal = signal
+      ? AbortSignal.any([signal, this.#abortController.signal]) : this.#abortController.signal;
+    const send = (method) => (item) => this.#api[method]({
+      baseUrl: this.#config.baseUrl, token: this.#token, toUserId, file: item,
+      contextToken: this.#state.contextTokenFor?.(toUserId), signal: activeSignal,
+    });
+    return sendMaterializedArtifact(file, {
+      sendImage: send('sendImage'), sendFile: send('sendFile'), signal: activeSignal,
+    });
+  }
+
+  #proactiveTarget(target) {
     const toUserId = typeof target?.route?.toUserId === 'string'
       ? target.route.toUserId.trim() : '';
     if (target?.kind !== 'user' || !toUserId) {
@@ -424,12 +449,6 @@ export class WeixinRuntime {
       error.code = 'bot-not-connected';
       throw error;
     }
-    signal?.throwIfAborted();
-    await this.#sendTrackedText({
-      toUserId,
-      text,
-      signal: signal ?? this.#abortController.signal,
-    });
-    return { sent: true };
+    return toUserId;
   }
 }

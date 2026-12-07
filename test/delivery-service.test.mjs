@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { createDeliveryAdapter } from '../plugin-src/host/delivery-adapter.mjs';
 import { createDeliveryService } from '../plugin-src/host/delivery-service.mjs';
+import { createImSendToolDefinition } from '../src/channels/shared/im-send-tool.mjs';
 
 function memoryAdapter({ channel = 'telegram', botId = 'bot_one' } = {}) {
   const targets = new Map();
@@ -43,6 +47,58 @@ function memoryAdapter({ channel = 'telegram', botId = 'bot_one' } = {}) {
     async sendText(...args) { sends.push(args); },
   };
 }
+
+test('send_im attachments use the saved route and enforce authorization before reading and dispatch', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-im-send-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const workspace = join(directory, 'workspace');
+  await mkdir(workspace);
+  await writeFile(join(workspace, 'plot.png'), 'image bytes');
+  await writeFile(join(directory, 'private.txt'), 'outside workspace');
+  const service = createDeliveryService();
+  const adapter = memoryAdapter();
+  const sends = [];
+  let allowed = true;
+  let changeDuringDispatch;
+  adapter.sendAttachment = async (botId, target, file, { beforeSend }) => {
+    await changeDuringDispatch?.();
+    await beforeSend();
+    sends.push({ botId, target, file });
+  };
+  service.registerAdapter(adapter);
+  const target = {
+    targetId: 'report', name: 'Report', kind: 'topic', route: { chatId: '-123', messageThreadId: 42 },
+  };
+  await service.createTarget('bot_one', target);
+  const tool = createImSendToolDefinition({
+    send: service.send.bind(service),
+    sendAttachment: (botId, targetId, path, options) =>
+      service.sendAttachment(botId, targetId, path, { ...options, authorize: () => allowed }),
+  });
+  const args = { botId: 'bot_one', targetId: 'report', path: 'plot.png', as: 'image' };
+  const exec = { agent: { session: { header: { cwd: workspace } } } };
+  assert.deepEqual(await tool.execute(args, exec), { sent: true });
+  assert.equal(sends.length, 1);
+  assert.deepEqual(sends[0].target, target);
+  assert.equal(sends[0].file.fileName, 'plot.png');
+  assert.equal(sends[0].file.mediaType, 'image/png');
+  assert.equal(sends[0].file.bytes.toString(), 'image bytes');
+  await assert.rejects(tool.execute({ ...args, text: 'duplicate' }, exec), /bad-request/);
+  await assert.rejects(tool.execute({ ...args, path: '../private.txt' }, exec), /artifact-outside-workspace/);
+  allowed = false;
+  await assert.rejects(tool.execute({ ...args, path: 'missing.txt' }, exec), /tool-send-disabled/);
+  allowed = true;
+  changeDuringDispatch = async () => {
+    await service.updateTarget('bot_one', 'report', {
+      name: 'Report', kind: 'topic', route: { chatId: '-123', messageThreadId: 43 },
+    });
+  };
+  await assert.rejects(tool.execute(args, exec), /target-changed/);
+  changeDuringDispatch = () => { allowed = false; };
+  allowed = true;
+  await assert.rejects(tool.execute(args, exec), /tool-send-disabled/);
+  assert.equal(sends.length, 1);
+});
 
 test('DeliveryService shares target CRUD and sending through one adapter', async () => {
   const service = createDeliveryService();

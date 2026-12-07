@@ -52,11 +52,19 @@ export class IMessageRuntime {
     });
   }
   async sendProactiveText(target, text, options = {}) {
+    const chatGuid = this.#proactiveChat(target);
+    await this.#api.sendText({ chatGuid, text, signal: options.signal });
+    return { sent: true };
+  }
+  async sendProactiveAttachment(target, file, { signal } = {}) {
+    const chatGuid = this.#proactiveChat(target);
+    return this.#api.sendFile({ chatGuid, file, signal });
+  }
+  #proactiveChat(target) {
     if (!this.#status.ready || !this.#api) { const error = new Error('iMessage gateway is not connected'); error.code = 'bot-not-connected'; throw error; }
     const chatGuid = target?.route?.chatGuid;
     if (!chatGuid) { const error = new TypeError('Invalid iMessage proactive delivery target'); error.code = 'invalid-target'; throw error; }
-    await this.#api.sendText({ chatGuid, text, signal: options.signal });
-    return { sent: true };
+    return chatGuid;
   }
   async start() {
     if (this.#status.ready) return this.status;

@@ -39,6 +39,7 @@ export interface AlarmRowDto {
   targetModel?: string;
   respectQuietHours: boolean;
   prompt: string;
+  execution?: import("../domain.js").AlarmExecution;
   nextDueAt: string;
   createdAt: string;
   state: string;
@@ -79,6 +80,7 @@ export interface PanelSnapshotDto {
   config: { enabled: boolean; maxDeliveriesPerDay: number; quietHours: { start: string; end: string; timeZone: string }; defaultPrompt?: string; silentWakeCompaction?: boolean };
   /** Preset roster rows for the create form (v3; absent on older hosts). */
   presets?: readonly PresetInfo[];
+  ptcProjects?: readonly import("../wake.js").PtcProject[];
   alarms: AlarmRowDto[];
   runs: Array<{ id: string; alarmId: string; sessionId: string; firedAt: string; decision: string; budgetDelta: number; note?: string; reasoningSummary?: string; replySummary?: string; noReplyReason?: string }>;
 }

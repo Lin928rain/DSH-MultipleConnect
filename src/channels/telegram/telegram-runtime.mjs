@@ -755,38 +755,46 @@ export class TelegramBotClient {
     });
   }
 
-  sendFile(target, file) {
+  sendFile(target, file, { signal } = {}) {
+    const activeSignal = signal && this.#signal
+      ? AbortSignal.any([signal, this.#signal]) : signal ?? this.#signal;
     return this.#api.sendDocument({
       chatId: target.chatId,
       file,
       replyToMessageId: target.replyToMessageId,
       messageThreadId: target.messageThreadId,
-      signal: this.#signal,
+      signal: activeSignal,
     });
   }
 
-  async sendVoice(target, file) {
-    const voice = await prepareTelegramVoiceFile(file, { signal: this.#signal });
+  async sendVoice(target, file, { signal } = {}) {
+    const activeSignal = signal && this.#signal
+      ? AbortSignal.any([signal, this.#signal]) : signal ?? this.#signal;
+    const voice = await prepareTelegramVoiceFile(file, { signal: activeSignal });
     return this.#api.sendVoice({
       chatId: target.chatId,
       file: voice,
       replyToMessageId: target.replyToMessageId,
       messageThreadId: target.messageThreadId,
-      signal: this.#signal,
+      signal: activeSignal,
     });
   }
 
-  sendAnimation(target, file) {
+  sendAnimation(target, file, { signal } = {}) {
+    const activeSignal = signal && this.#signal
+      ? AbortSignal.any([signal, this.#signal]) : signal ?? this.#signal;
     return this.#api.sendAnimation({
       chatId: target.chatId,
       file,
       replyToMessageId: target.replyToMessageId,
       messageThreadId: target.messageThreadId,
-      signal: this.#signal,
+      signal: activeSignal,
     });
   }
 
-  sendImage(target, file) {
+  sendImage(target, file, { signal } = {}) {
+    const activeSignal = signal && this.#signal
+      ? AbortSignal.any([signal, this.#signal]) : signal ?? this.#signal;
     // If the caller explicitly designated 'image', preserve sendPhoto even for GIFs.
     // Otherwise, route GIF animations through sendAnimation so the client plays them inline.
     if (file?.as !== 'image' && file?.mediaType === 'image/gif') {
@@ -795,7 +803,7 @@ export class TelegramBotClient {
         file,
         replyToMessageId: target.replyToMessageId,
         messageThreadId: target.messageThreadId,
-        signal: this.#signal,
+        signal: activeSignal,
       });
     }
     return this.#api.sendPhoto({
@@ -803,7 +811,7 @@ export class TelegramBotClient {
       file,
       replyToMessageId: target.replyToMessageId,
       messageThreadId: target.messageThreadId,
-      signal: this.#signal,
+      signal: activeSignal,
     });
   }
 
@@ -1377,6 +1385,16 @@ export class TelegramRuntime {
   }
 
   async sendProactiveText(target, text, options = {}) {
+    const route = this.#proactiveTarget(target);
+    return this.#bridge.sendProactiveText(route, text, options);
+  }
+
+  async sendProactiveAttachment(target, file, options = {}) {
+    const route = this.#proactiveTarget(target);
+    return this.#bridge.sendProactiveAttachment(route, file, options);
+  }
+
+  #proactiveTarget(target) {
     if (!this.#status.ready || !this.#bridge) {
       const error = new Error('Telegram bot is not connected');
       error.code = 'bot-not-connected';
@@ -1394,10 +1412,10 @@ export class TelegramRuntime {
       error.code = 'invalid-target';
       throw error;
     }
-    return this.#bridge.sendProactiveText({
+    return {
       chatId,
       ...(target.kind === 'topic' ? { messageThreadId } : {}),
-    }, text, options);
+    };
   }
 
   async start() {

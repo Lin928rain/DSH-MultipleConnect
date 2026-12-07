@@ -1,3 +1,4 @@
+import { sendMaterializedArtifact } from '../shared/semantic/artifact-delivery.mjs';
 import { atConnectionStage } from '../shared/connection-error.mjs';
 import {
   WecomAppApi,
@@ -208,6 +209,27 @@ export class WecomAppRuntime {
   }
 
   async sendProactiveText(target, text, { signal } = {}) {
+    const chatId = this.#proactiveTarget(target);
+    signal?.throwIfAborted();
+    const chunks = splitUtf8ByBytes(text);
+    for (const chunk of chunks) {
+      if (!chunk) continue;
+      await this.#api.sendText({ userId: chatId, content: chunk, signal });
+    }
+    return { sent: true };
+  }
+
+  async sendProactiveAttachment(target, file, { signal } = {}) {
+    const chatId = this.#proactiveTarget(target);
+    const send = (kind) => (item) => this.#api.sendArtifactFile({
+      userId: chatId, kind, bytes: item.bytes, filename: item.fileName, signal,
+    });
+    return sendMaterializedArtifact(file, {
+      sendImage: send('image'), sendFile: send('file'), signal,
+    });
+  }
+
+  #proactiveTarget(target) {
     const chatId = typeof target?.route?.chatId === 'string' ? target.route.chatId.trim() : '';
     if ((target?.kind !== 'user') || !chatId) {
       const error = new TypeError('Invalid Enterprise WeChat app proactive delivery target');
@@ -219,13 +241,7 @@ export class WecomAppRuntime {
       error.code = 'bot-not-connected';
       throw error;
     }
-    signal?.throwIfAborted();
-    const chunks = splitUtf8ByBytes(text);
-    for (const chunk of chunks) {
-      if (!chunk) continue;
-      await this.#api.sendText({ userId: chatId, content: chunk, signal });
-    }
-    return { sent: true };
+    return chatId;
   }
 
   #signal() {

@@ -3,6 +3,7 @@ import { normalizeDeliveryTarget } from './delivery-adapter.mjs';
 import { deliverySuggestionFromInbox } from './delivery-suggestions.mjs';
 import { COMPETITIVE_APPROVAL_CHANNELS } from '../../src/channels/shared/harness-approval.mjs';
 import { t } from '../../src/channels/shared/i18n.mjs';
+import { readProactiveArtifact } from '../../src/channels/shared/semantic/artifact.mjs';
 
 const BOT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const TARGET_ID_PATTERN = /^[A-Za-z0-9._:@-]{1,128}$/;
@@ -48,6 +49,18 @@ const DELIVERY_ERROR_CODES = new Set([
   'history-unavailable',
   'thread-unavailable',
   'untrusted-source',
+  'artifact-context-required',
+  'artifact-outside-workspace',
+  'artifact-not-file',
+  'artifact-changed',
+  'artifact-too-large',
+  'artifact-unavailable',
+  'artifact-provider-unavailable',
+  'artifact-provider-failed',
+  'artifact-provider-rejected',
+  'artifact-permission-required',
+  'artifact-rate-limited',
+  'artifact-delivery-uncertain',
 ]);
 
 const SESSION_SYNC_METHODS = Object.freeze([
@@ -577,6 +590,47 @@ export class DeliveryService {
       if (signal?.aborted || error?.name === 'AbortError' || error?.code === 'ABORT_ERR') {
         throw deliveryError('cancelled', 'Request cancelled', { cause: error });
       }
+      throw publicOperationError(error);
+    }
+  }
+
+  async sendAttachment(botId, targetId, path, { workspace, as, signal, authorize } = {}) {
+    const id = botIdOf(botId);
+    const key = targetIdOf(targetId);
+    const beforeSend = () => {
+      cancellation(signal);
+      if (!authorize?.()) throw deliveryError('tool-send-disabled', 'Agent tool sending is disabled for this connection.');
+    };
+    beforeSend();
+    const registration = await this.#checkedRegistrationFor(id);
+    const { adapter } = registration;
+    const findTarget = async () => {
+      const saved = (await adapter.listTargets(id)).find((candidate) => candidate?.targetId === key);
+      if (!saved) throw deliveryError('unknown-target', 'Unknown target');
+      const { targetId, name, kind, route } = saved;
+      return normalizeDeliveryTarget(adapter.channel, { targetId, ...(name === undefined ? {} : { name }), kind, route });
+    };
+    try {
+      const target = await findTarget();
+      if (typeof adapter.sendAttachment !== 'function') {
+        throw deliveryError('artifact-provider-unavailable', 'This channel does not support sending attachments to saved targets.');
+      }
+      this.#assertRegistered(registration);
+      beforeSend();
+      const file = await readProactiveArtifact(workspace, path, { as, signal });
+      const verifyTarget = async () => {
+        const current = await findTarget();
+        if (target.kind !== current.kind || JSON.stringify(target.route) !== JSON.stringify(current.route)) {
+          throw deliveryError('target-changed', 'The delivery target changed while preparing the attachment.');
+        }
+        beforeSend();
+        this.#assertRegistered(registration);
+      };
+      await verifyTarget();
+      await adapter.sendAttachment(id, target, file, { signal, beforeSend: verifyTarget });
+      return { sent: true };
+    } catch (error) {
+      if (!DELIVERY_ERROR_CODES.has(error?.code)) cancellation(signal);
       throw publicOperationError(error);
     }
   }

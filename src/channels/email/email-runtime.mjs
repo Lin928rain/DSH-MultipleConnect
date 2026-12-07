@@ -394,6 +394,21 @@ export class EmailRuntime {
   }
 
   async sendProactiveText(target, text, options = {}) {
+    const to = this.#proactiveAddress(target);
+    await this.#api.sendText({ to, subject: target?.route?.subject ?? 'DSH 消息', text });
+    return { sent: true };
+  }
+
+  async sendProactiveAttachment(target, file, { signal } = {}) {
+    const to = this.#proactiveAddress(target);
+    signal?.throwIfAborted();
+    return this.#api.sendText({
+      to, subject: target?.route?.subject ?? 'DSH 消息', text: '',
+      attachments: [{ filename: file.fileName, content: file.bytes, contentType: file.mediaType }],
+    });
+  }
+
+  #proactiveAddress(target) {
     if (!this.#status.ready || !this.#api) {
       const error = new Error('Email mailbox is not connected');
       error.code = 'bot-not-connected';
@@ -405,8 +420,7 @@ export class EmailRuntime {
       error.code = 'invalid-target';
       throw error;
     }
-    await this.#api.sendText({ to, subject: target?.route?.subject ?? 'DSH 消息', text });
-    return { sent: true };
+    return to;
   }
 
   async start() {

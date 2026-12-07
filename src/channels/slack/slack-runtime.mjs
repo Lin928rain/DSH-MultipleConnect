@@ -412,12 +412,14 @@ export class SlackBotClient {
     });
   }
 
-  sendFile(target, file) {
+  sendFile(target, file, { signal } = {}) {
+    const activeSignal = signal && this.#signal
+      ? AbortSignal.any([signal, this.#signal]) : signal ?? this.#signal;
     return this.#api.uploadFile({
       channelId: target.channelId,
       threadTs: target.threadTs,
       file,
-      signal: this.#signal,
+      signal: activeSignal,
     });
   }
 }
@@ -528,6 +530,16 @@ export class SlackRuntime {
   }
 
   async sendProactiveText(target, text, options = {}) {
+    const route = this.#proactiveTarget(target);
+    return this.#bridge.sendProactiveText(route, text, options);
+  }
+
+  async sendProactiveAttachment(target, file, options = {}) {
+    const route = this.#proactiveTarget(target);
+    return this.#bridge.sendProactiveAttachment(route, file, options);
+  }
+
+  #proactiveTarget(target) {
     if (!this.#status.ready || !this.#bridge) {
       const error = new Error('Slack bot is not connected');
       error.code = 'bot-not-connected';
@@ -545,10 +557,10 @@ export class SlackRuntime {
       error.code = 'invalid-target';
       throw error;
     }
-    return this.#bridge.sendProactiveText({
+    return {
       channelId,
       ...(threadTs ? { threadTs } : {}),
-    }, text, options);
+    };
   }
 
   async start() {

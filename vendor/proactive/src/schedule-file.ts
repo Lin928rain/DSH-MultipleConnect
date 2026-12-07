@@ -29,11 +29,12 @@ export const MAX_FILE_BYTES = 256 * 1024;
 export const MAX_ENTRIES_PER_FILE = 200;
 
 /** Keys a schedule file may carry at the top level (besides version/entries). */
-const FILE_DEFAULT_KEYS = ["time_zone", "respect_quiet_hours", "compaction", "min_idle_seconds", "target"] as const;
+export const EXECUTION_KEYS = ["execution_mode", "ptc_script", "ptc_project"] as const;
+const FILE_DEFAULT_KEYS = ["time_zone", "respect_quiet_hours", "compaction", "min_idle_seconds", "target", ...EXECUTION_KEYS] as const;
 /** Keys one entry may carry (selectors + prompt + knobs + nested target). */
 const ENTRY_KEYS = [
   "id", "prompt", "at", "after_seconds", "every_seconds", "cron",
-  "time_zone", "respect_quiet_hours", "compaction", "min_idle_seconds", "target"
+  "time_zone", "respect_quiet_hours", "compaction", "min_idle_seconds", "target", ...EXECUTION_KEYS
 ] as const;
 /** Keys allowed inside a nested `target` object (mirrors the flat target_* dialect). */
 const TARGET_KEYS = ["mode", "workspace_path", "workspace_id", "session_id", "preset_id", "provider", "model"] as const;
@@ -224,6 +225,8 @@ export function parseScheduleFile(file: string, text: string): ParsedSchedule {
     for (const key of SCALAR_KEYS) {
       if (rawDefaults[key] !== undefined) args[key] = rawDefaults[key];
     }
+    const execution = EXECUTION_KEYS.some((key) => raw[key] !== undefined) ? raw : rawDefaults;
+    for (const key of EXECUTION_KEYS) if (execution[key] !== undefined) args[key] = execution[key];
     let target = fileTarget;
     if (raw["target"] !== undefined) {
       const flat = flattenTarget(raw["target"], file + " [" + entryId + "]: target");

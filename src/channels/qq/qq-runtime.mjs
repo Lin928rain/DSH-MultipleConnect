@@ -1,3 +1,4 @@
+import { sendMaterializedArtifact } from '../shared/semantic/artifact-delivery.mjs';
 import { extractConnectionEvidence, createConnectionDiagnostics, atConnectionStage } from '../shared/connection-error.mjs';
 import { QQBot, contentSanitizer } from '@tencent-connect/qqbot-nodejs';
 
@@ -6,7 +7,7 @@ import {
   connectionTestTargetUnavailable,
 } from '../shared/connection-test.mjs';
 import { t } from '../shared/i18n.mjs';
-import { createQqBridgeStatus, QqHarnessBridge } from './qq-bridge.mjs';
+import { createQqBridgeStatus, QqHarnessBridge, sendQqFile, sendQqImage } from './qq-bridge.mjs';
 import { isQqMessageAddressed, normalizeQqMentions } from './qq-mention.mjs';
 
 function timeoutError() {
@@ -118,6 +119,25 @@ export class QqRuntime {
   }
 
   async sendProactiveText(target, text, { signal } = {}) {
+    const nativeId = this.#proactiveTarget(target);
+    signal?.throwIfAborted();
+    return this.#bot.sendText({
+      scope: target.kind === 'user' ? 'c2c' : 'group',
+      targetId: nativeId,
+    }, text);
+  }
+
+  async sendProactiveAttachment(target, file, { signal } = {}) {
+    const nativeId = this.#proactiveTarget(target);
+    const route = { scope: target.kind === 'user' ? 'c2c' : 'group', targetId: nativeId };
+    return sendMaterializedArtifact(file, {
+      sendImage: (item) => sendQqImage(this.#bot, route, item, { signal }),
+      sendFile: (item) => sendQqFile(this.#bot, route, item, { signal }),
+      signal,
+    });
+  }
+
+  #proactiveTarget(target) {
     const nativeId = target?.kind === 'user'
       ? (typeof target?.route?.userOpenId === 'string' ? target.route.userOpenId.trim() : '')
       : target?.kind === 'group'
@@ -133,11 +153,7 @@ export class QqRuntime {
       error.code = 'bot-not-connected';
       throw error;
     }
-    signal?.throwIfAborted();
-    return this.#bot.sendText({
-      scope: target.kind === 'user' ? 'c2c' : 'group',
-      targetId: nativeId,
-    }, text);
+    return nativeId;
   }
 
   async start() {

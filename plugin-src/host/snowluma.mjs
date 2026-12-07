@@ -1,4 +1,4 @@
-import { deliverOutboundArtifacts } from '../../src/channels/shared/semantic/artifact-delivery.mjs';
+import { deliverOutboundArtifacts, sendMaterializedArtifact } from '../../src/channels/shared/semantic/artifact-delivery.mjs';
 import { releaseOutboundArtifact } from '../../src/channels/shared/semantic/artifact.mjs';
 import { randomUUID } from 'node:crypto';
 import { WebSocket } from 'undici';
@@ -184,8 +184,20 @@ function transmit(socket, kind, id, text, { signal, replyId } = {}) {
 }
 
 function inlineAttachment(file) {
-  if (file.size > 8 * 1024 * 1024) throw failure('target-rejected', 'The OneBot attachment exceeds 8 MiB');
+  if (file.size > 8 * 1024 * 1024) throw failure('artifact-too-large', 'The OneBot attachment exceeds 8 MiB');
   return 'base64://' + Buffer.from(file.bytes).toString('base64');
+}
+
+function attachmentSenders(socket, kind, chatId, signal) {
+  return {
+    signal,
+    sendImage: (file) => sendSegments(socket, kind, chatId, [{
+      type: 'image', data: { file: inlineAttachment(file) },
+    }], signal),
+    sendFile: (file) => socket.request(kind === 'group' ? 'upload_group_file' : 'upload_private_file', {
+      ...messageParams(kind, chatId), file: inlineAttachment(file), name: file.fileName,
+    }, signal),
+  };
 }
 
 export function createSnowlumaManager({ ctx, config, runtime, deliveryService, logger, Socket, Harness = HarnessClient }) {
@@ -281,13 +293,8 @@ export function createSnowlumaManager({ ctx, config, runtime, deliveryService, l
           throw error;
         }
         if (artifacts?.length) await deliverOutboundArtifacts({
-          artifacts, channelKey: 'snowluma', deliveryId: message.messageId, signal, logger,
-          sendImage: (file) => sendSegments(socket, kind, message.chatId, [{
-            type: 'image', data: { file: inlineAttachment(file) },
-          }], signal),
-          sendFile: (file) => socket.request(kind === 'group' ? 'upload_group_file' : 'upload_private_file', {
-            ...messageParams(kind, message.chatId), file: inlineAttachment(file), name: file.fileName,
-          }, signal),
+          artifacts, channelKey: 'snowluma', deliveryId: message.messageId, logger,
+          ...attachmentSenders(socket, kind, message.chatId, signal),
           sendFailureNotice: () => send('Unable to deliver an attachment.'),
         });
       }).catch(report);
@@ -358,6 +365,15 @@ export function createSnowlumaManager({ ctx, config, runtime, deliveryService, l
       for (const text of splitMessageText(body, 1800)) {
         await transmit(entry.socket, target.kind, target.route.chatId, text, options);
       }
+    },
+    async sendAttachment(botId, target, file, { signal, beforeSend }) {
+      const entry = entries.get(botId);
+      if (!entry) throw failure('unknown-bot');
+      await beforeSend?.();
+      if (entries.get(botId) !== entry) throw failure('account-changed');
+      const activeSignal = signal
+        ? AbortSignal.any([entry.controller.signal, signal]) : entry.controller.signal;
+      return sendMaterializedArtifact(file, attachmentSenders(entry.socket, target.kind, target.route.chatId, activeSignal));
     },
   });
   return {

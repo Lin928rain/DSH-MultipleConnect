@@ -101,6 +101,15 @@ function alarmIsValid(value: unknown): value is Alarm {
   if (!isRecord(value)) return false;
   if (typeof value["id"] !== "string" || typeof value["ownerSessionId"] !== "string") return false;
   if (typeof value["prompt"] !== "string" || typeof value["respectQuietHours"] !== "boolean") return false;
+  const execution = value["execution"];
+  if (execution !== undefined && (!isRecord(execution) || !["script", "script_then_agent"].includes(String(execution["mode"]))
+    || typeof execution["name"] !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(execution["name"])
+    || (execution["project"] !== undefined && (typeof execution["project"] !== "string" || !/^[a-f0-9]{64}$/.test(execution["project"]))))) return false;
+  const checkpoint = value["ptcCheckpoint"];
+  if (checkpoint !== undefined && (execution === undefined || !isRecord(checkpoint)
+    || typeof checkpoint["sessionId"] !== "string" || typeof checkpoint["revision"] !== "string"
+    || (checkpoint["stage"] !== "running" && (
+      !["done", "wake_queued"].includes(String(checkpoint["stage"])) || typeof checkpoint["output"] !== "string")))) return false;
   if (typeof value["timeZone"] !== "string" || typeof value["nextDueAt"] !== "string") return false;
   if (typeof value["type"] !== "string" || !ALARM_TYPES.includes(value["type"])) return false;
   const type = value["type"] as AlarmType;
@@ -191,6 +200,7 @@ export class ProactiveStore {
   /** Set when alarms.json could not be fully trusted on load; mutating tools reject. */
   corrupt = false;
   private state: StoreState;
+  private writes: Promise<void> = Promise.resolve();
   private host: HostState;
   private changeListeners = new Set<() => void>();
   /** Subscribe to every store mutation (alarms/budget/runs); returns the disposer. */
@@ -284,12 +294,16 @@ export class ProactiveStore {
     return removed;
   }
 
-  async persist(): Promise<void> {
-    await mkdir(this.dataDir, { recursive: true });
-    const target = this.dataDir + "/" + STORE_FILE;
-    const tmp = target + ".tmp." + process.pid + "." + Math.random().toString(36).slice(2);
-    await writeFile(tmp, JSON.stringify(this.state, null, 2) + "\n", "utf8");
-    await rename(tmp, target);
+  persist(): Promise<void> {
+    const write = this.writes.then(async () => {
+      await mkdir(this.dataDir, { recursive: true });
+      const target = this.dataDir + "/" + STORE_FILE;
+      const tmp = target + ".tmp." + process.pid + "." + Math.random().toString(36).slice(2);
+      await writeFile(tmp, JSON.stringify(this.state, null, 2) + "\n", "utf8");
+      await rename(tmp, target);
+    });
+    this.writes = write.catch(() => undefined);
+    return write;
   }
 
   async appendRun(record: RunRecord): Promise<void> {

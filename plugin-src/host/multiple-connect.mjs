@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { registerManagementRpc } from '../management-rpc.mjs';
 import { resolveRpcAuthority } from './rpc-authority.mjs';
 import { ConnectStore } from './connect-store.mjs';
+import { ptcWorkInstalled } from './ptc-permissions.mjs';
 import { InboxStorage, readInboxLayout } from './inbox-storage.mjs';
 import { createWakeDelivery } from './wake-delivery.mjs';
 import { installTriggeredReplyDelivery } from './triggered-reply-delivery.mjs';
@@ -350,6 +351,7 @@ export function installConnectRpc(ctx, runtime, deliveryService, config, snowlum
           bots: bots.map((bot) => ({ ...bot, settings: runtime.store.settings(bot.botId) })),
           snowluma: snowluma.list(),
           storage: await runtime.storage.status(),
+          ptcWorkInstalled: (await ptcWorkInstalled(ctx)) === true,
         } };
       }
       if (endpoint === 'storage.set') return { ok: true, value: await runtime.storage.configure(payload) };

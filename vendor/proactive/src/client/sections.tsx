@@ -42,6 +42,7 @@ export interface AlarmRow {
   targetModel?: string;
   respectQuietHours: boolean;
   prompt: string;
+  execution?: import("../domain.js").AlarmExecution;
   nextDueAt: string;
   createdAt: string;
   state: string;
@@ -192,6 +193,7 @@ export interface RunRow {
   firedAt: string;
   decision: string;
   budgetDelta: number;
+  note?: string;
   reasoningSummary?: string;
   replySummary?: string;
 }
@@ -294,7 +296,10 @@ export function AlarmTable({ alarms, runsByAlarm, showSession, busy, copy, onTog
               <Fragment key={alarm.id}>
                 <tr>
                   <td>
-                    <div className="dshp-cell-main" title={alarm.prompt}>{alarm.prompt}</div>
+                    <div className="dshp-cell-main" title={alarm.prompt}>{alarm.prompt || alarm.execution?.name}</div>
+                    {alarm.execution && <div className="dshp-cell-dim">
+                      {alarm.execution.mode === "script" ? copy.scriptOnly : copy.scriptThenAgent} · {alarm.execution.name}
+                    </div>}
                     <div className="dshp-cell-dim">
                       {stateLabel(copy, alarm.state)}
                       {alarm.respectQuietHours ? <span className="dshp-pill dshp-pill-plain" style={{ marginLeft: 6 }}>{copy.quietLabel}</span> : null}
@@ -400,6 +405,7 @@ export function RunsTable({ runs, copy }: RunsTableProps): ReactElement {
       <tbody>
         {rows.map((run) => {
           const summaryParts = [
+            ...(run.note ? [run.note] : []),
             ...(run.reasoningSummary !== undefined && run.reasoningSummary !== "" ? [copy.thinkingPrefix + run.reasoningSummary] : []),
             ...(run.replySummary !== undefined && run.replySummary !== "" ? [copy.replyPrefix + run.replySummary] : [])
           ];
@@ -442,6 +448,7 @@ export interface CreateFormProps {
   knownPresets?: readonly PresetInfo[];
   /** Preselect for the workspace picker: the workspace of the current session. */
   defaultWorkspaceId?: string;
+  ptcProjects?: readonly import("../wake.js").PtcProject[];
 }
 
 /** Option label for one workspace: title with the path as the disambiguator. */
@@ -464,7 +471,7 @@ function presetOptionLabel(preset: PresetInfo): string {
  * preset recent). The owner session is derived by the caller, never picked
  * here.
  */
-export function CreateForm({ form, setForm, showForm, setShowForm, busy, copy, onSubmit, editing, knownSessions, knownWorkspaces, knownPresets, defaultWorkspaceId }: CreateFormProps): ReactElement {
+export function CreateForm({ form, setForm, showForm, setShowForm, busy, copy, onSubmit, editing, knownSessions, knownWorkspaces, knownPresets, defaultWorkspaceId, ptcProjects }: CreateFormProps): ReactElement {
   // Hooks FIRST — the showForm early-return below must not conditionally skip
   // them (React requires a stable hook count across renders of one instance).
   const targetIdRaw = (form.targetSessionId ?? "").trim();
@@ -507,8 +514,12 @@ export function CreateForm({ form, setForm, showForm, setShowForm, busy, copy, o
   const presets = knownPresets ?? [];
   const presetSelected = (form.targetPresetId ?? "").trim();
   const presetSourced = sessionTargeted && source === "preset";
+  const execution = form.executionMode ?? "agent";
+  const project = ptcProjects?.find(({ id }) => id === form.ptcProject);
+  const scriptChoices = project?.scripts ?? [];
   const canSubmit =
-    (form.prompt ?? "").trim() !== "" &&
+    (execution === "script" || form.prompt.trim() !== "") &&
+    (execution === "agent" || (ptcProjects !== undefined && /^[a-z0-9][a-z0-9_-]{0,63}$/.test((form.ptcScript ?? "").trim()))) &&
     (kind !== "every" || (form.everySeconds ?? 0) >= 300) &&
     (kind !== "cron" || (form.cron ?? "").trim() !== "") &&
     (kind !== "once" || (form.afterSeconds !== undefined && (form.afterSeconds ?? 0) > 0) || ((form.atDate ?? "") !== "" && (form.atTime ?? "") !== "")) &&
@@ -521,10 +532,46 @@ export function CreateForm({ form, setForm, showForm, setShowForm, busy, copy, o
     <div className="dshp-card">
       <div className="dshp-card-head">{editing === true ? copy.edit : copy.newAlarm}</div>
       <div className="dshp-card-body">
-        <div className="dshp-field">
+        {(ptcProjects !== undefined || execution !== "agent") && <div className="dshp-field">
+          <label className="dshp-field-label">
+            {copy.executionMode}
+            <select className="dshp-input" value={execution}
+              onChange={(event) => setForm({ ...form, executionMode: event.target.value as PanelCreateForm["executionMode"] })}>
+              <option value="agent">{copy.wakeAgent}</option>
+              <option value="script" disabled={ptcProjects === undefined}>{copy.scriptOnly}</option>
+              <option value="script_then_agent" disabled={ptcProjects === undefined}>{copy.scriptThenAgent}</option>
+            </select>
+          </label>
+        </div>}
+        {execution !== "agent" && <>
+          <div className="dshp-field-row">
+            <label className="dshp-field">
+              {copy.scriptProject}
+              <select className="dshp-input" value={form.ptcProject ?? ""}
+                onChange={(event) => setForm({ ...form, ptcProject: event.target.value || undefined, ptcScript: "" })}>
+                <option value="">{copy.targetProject}</option>
+                {form.ptcProject && !project && <option value={form.ptcProject}>{form.ptcProject}</option>}
+                {ptcProjects?.map(({ id, path }) => <option key={id} value={id}>{path}</option>)}
+              </select>
+            </label>
+            <label className="dshp-field">
+              {copy.savedScript}
+              {project ? <select className="dshp-input" value={form.ptcScript ?? ""}
+                onChange={(event) => setForm({ ...form, ptcScript: event.target.value })}>
+                <option value="">—</option>
+                {form.ptcScript && !scriptChoices.some(({ name }) => name === form.ptcScript) &&
+                  <option value={form.ptcScript}>{form.ptcScript}</option>}
+                {scriptChoices.map(({ name, description }) => <option key={name} value={name}>{name} · {description}</option>)}
+              </select> : <input className="dshp-input" value={form.ptcScript ?? ""} maxLength={64} spellCheck={false}
+                onChange={(event) => setForm({ ...form, ptcScript: event.target.value })} />}
+            </label>
+          </div>
+          <div className="dshp-cell-dim">{copy.scriptPresetHint}</div>
+        </>}
+        {execution !== "script" && <div className="dshp-field">
           <label className="dshp-field-label">{copy.prompt}</label>
           <input className="dshp-input dshp-grow" value={form.prompt ?? ""} maxLength={MAX_PROMPT_LENGTH} placeholder={copy.promptPlaceholder} onChange={(e) => setForm({ ...form, prompt: e.target.value })} />
-        </div>
+        </div>}
         <div className="dshp-field-row">
           <div className="dshp-field" style={{ flex: 1, minWidth: 220 }}>
             <label className="dshp-field-label">{copy.type}</label>
@@ -773,6 +820,7 @@ export function formFromAlarm(alarm: AlarmRow): PanelCreateForm {
   const presetId = alarm.targetPresetId !== undefined && alarm.targetPresetId !== "" ? alarm.targetPresetId : undefined;
   const next: PanelCreateForm = {
     prompt: alarm.prompt,
+    ...(alarm.execution ? { executionMode: alarm.execution.mode, ptcProject: alarm.execution.project, ptcScript: alarm.execution.name } : {}),
     kind: alarm.type === "every" ? "every" : alarm.type === "cron" ? "cron" : alarm.type === "file" ? "file" : "once",
     ...(alarm.type === "file" ? { scheduleFile: alarm.scheduleFile ?? "" } : {}),
     respectQuietHours: alarm.respectQuietHours,

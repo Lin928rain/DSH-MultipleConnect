@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { ConnectStore } from '../plugin-src/host/connect-store.mjs';
+import { permitsToolSend, ptcWorkInstalled } from '../plugin-src/host/ptc-permissions.mjs';
 
 import {
   IM_SEND_TOOL,
@@ -69,4 +71,41 @@ test('installImSendTool registers the tool and the prompt section, or refuses cl
   assert.equal(installImSendTool({}, { send }), false);
   assert.equal(installImSendTool(ctx, {}), false);
   assert.throws(() => createImSendToolDefinition({}), TypeError);
+});
+
+test('PTC tool permissions inherit, allow either origin independently, and survive a hidden settings save', async () => {
+  const store = new ConnectStore(':memory:');
+  try {
+    const botId = 'bot';
+    for (const toolSend of [false, true]) {
+      const legacy = { mode: 'external', autoNotify: false, threshold: 1, toolSend };
+      store.configure(botId, { ...legacy, ptcToolSend: null });
+      assert.equal(permitsToolSend(store.settings(botId), { ptc: true, installed: true }), toolSend);
+      for (const ptcToolSend of [false, true]) {
+        store.configure(botId, { ...legacy, ptcToolSend });
+        store.configure(botId, legacy);
+        const settings = store.settings(botId);
+        assert.equal(permitsToolSend(settings), toolSend);
+        assert.equal(permitsToolSend(settings, { ptc: true, installed: true }), ptcToolSend);
+        assert.equal(permitsToolSend(settings, { ptc: true, installed: false }), toolSend);
+      }
+    }
+    for (const installed of [false, true]) {
+      const ctx = { pluginManager: { listBundles: async () => [{ name: 'dsh-ptcwork', installed }] } };
+      assert.equal(await ptcWorkInstalled(ctx), installed);
+    }
+  } finally {
+    store.close();
+  }
+});
+
+test('send_im passes the trusted PTC origin to text and file delivery', async () => {
+  const calls = [];
+  const send = async (...args) => { calls.push(args.at(-1)); };
+  const tool = createImSendToolDefinition({ send, sendAttachment: send });
+  const target = { botId: 'bot', targetId: 'chat' };
+  await tool.execute({ ...target, text: 'direct' }, {});
+  await tool.execute({ ...target, text: 'PTC' }, { parent: Symbol() });
+  await tool.execute({ ...target, path: 'report.png' }, { parent: Symbol() });
+  assert.deepEqual(calls.map((call) => call.ptc), [undefined, true, true]);
 });

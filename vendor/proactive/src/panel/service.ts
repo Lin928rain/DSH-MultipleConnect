@@ -45,6 +45,8 @@ export interface PanelServiceDeps {
    * pickers degrade to free-text preset ids.
    */
   presetRoster?: () => Promise<readonly PresetRosterRow[]>;
+  ptcCatalog?: () => PanelSnapshot["ptcProjects"];
+  ptcReady?: () => boolean;
   /** Immediate schedule-file sync (late-bound: created after the panel). */
   syncNow?: () => Promise<unknown>;
   /** Last schedule-file sync summary, for the snapshot's diagnostics block. */
@@ -93,6 +95,12 @@ export class ProactivePanelService {
         .map((alarm) => this.rowFor(alarm, now, alarms));
     }
     const sync = this.deps.syncSummary?.();
+    let ptcProjects: PanelSnapshot["ptcProjects"];
+    try {
+      ptcProjects = this.deps.ptcCatalog?.();
+    } catch (error) {
+      this.deps.log("warn", "dsh-proactive: could not list saved scripts: " + String(error));
+    }
     return {
       server: {
         now: new Date(now).toISOString(),
@@ -118,6 +126,7 @@ export class ProactivePanelService {
         silentWakeCompaction: cfg.silentWakeCompaction
       },
       presets: await this.presetRows(),
+      ...(ptcProjects === undefined ? {} : { ptcProjects }),
       alarms: alarmRows,
       runs: rows
     };
@@ -246,6 +255,7 @@ export class ProactivePanelService {
       if ("error" in fileCreate) return { ok: false, error: fileCreate.error };
       const spec = validateCreateArgs(fileCreate.args, defaultAlarmTarget(fileCreate.args, action.sessionId, this.deps.isMain));
       if ("code" in spec) return { ok: false, error: spec };
+      if (spec.execution && !this.deps.ptcReady?.()) return { ok: false, error: { code: "invalid_action", message: "Scheduled scripts require an active DSH-PTCWork 0.2.1 or later." } };
       const built = buildAlarm(action.sessionId, spec as CreateSpec, now);
       if ("code" in built) return { ok: false, error: built };
       store.addAlarm(built.alarm);
@@ -264,7 +274,7 @@ export class ProactivePanelService {
       if (current === undefined) return { ok: false, error: { code: "not_found", message: "alarm " + action.id + " not found." } };
       const denied = this.guardOwnership(current, sessionId);
       if (denied !== undefined) return { ok: false, error: denied };
-      if (current.status === "in-flight" || current.status === "completed" || current.status === "cancelled" || current.status === "failed") {
+      if (current.ptcCheckpoint || current.status === "in-flight" || current.status === "completed" || current.status === "cancelled" || current.status === "failed") {
         return { ok: false, error: { code: "invalid_action", message: "alarm " + action.id + " cannot be edited in its current state." } };
       }
       if (!isRecord(action.args)) return { ok: false, error: { code: "bad_action", message: "edit.args must be an object." } };
@@ -274,6 +284,7 @@ export class ProactivePanelService {
       if ("error" in fileEdit) return { ok: false, error: fileEdit.error };
       const spec = validateCreateArgs(fileEdit.args, current.ownerSessionId);
       if ("code" in spec) return { ok: false, error: spec };
+      if (spec.execution && !this.deps.ptcReady?.()) return { ok: false, error: { code: "invalid_action", message: "Scheduled scripts require an active DSH-PTCWork 0.2.1 or later." } };
       const built = buildAlarm(current.ownerSessionId, spec as CreateSpec, now);
       if ("code" in built) return { ok: false, error: built };
       // Keep identity + run history; replace the trigger-facing fields.

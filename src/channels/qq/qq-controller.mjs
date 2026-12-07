@@ -284,16 +284,25 @@ export class QqController {
   }
 
   async sendProactiveText(botId, target, text, options = {}) {
+    return this.#sendProactive('sendProactiveText', botId, target, text, options);
+  }
+
+  async sendProactiveAttachment(botId, target, file, options = {}) {
+    return this.#sendProactive('sendProactiveAttachment', botId, target, file, options);
+  }
+
+  async #sendProactive(method, botId, target, payload, options) {
     const config = this.#configStore.get(botId);
     if (!config) throw new Error('Unknown QQ bot');
     return this.#withBotTransition(botId, async () => {
       const runtime = this.#runtimes.get(botId);
-      if (!runtime?.status?.ready || typeof runtime.sendProactiveText !== 'function') {
+      if (!runtime?.status?.ready || typeof runtime[method] !== 'function') {
         const error = new Error(t('QQ机器人尚未连接'));
         error.code = 'bot-not-connected';
         throw error;
       }
-      return runtime.sendProactiveText(target, text, options);
+      if (method === 'sendProactiveAttachment') await options.beforeSend?.();
+      return runtime[method](target, payload, options);
     });
   }
 

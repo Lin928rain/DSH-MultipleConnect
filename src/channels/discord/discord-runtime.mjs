@@ -456,12 +456,14 @@ export class DiscordBotClient {
     return this.#api.sendTyping({ channelId: target.channelId, signal: this.#signal });
   }
 
-  sendFile(target, file) {
+  sendFile(target, file, { signal } = {}) {
+    const activeSignal = signal && this.#signal
+      ? AbortSignal.any([signal, this.#signal]) : signal ?? this.#signal;
     return this.#api.createFileMessage({
       channelId: target.channelId,
       file,
       replyToMessageId: target.replyToMessageId,
-      signal: this.#signal,
+      signal: activeSignal,
     });
   }
 
@@ -635,6 +637,16 @@ export class DiscordRuntime {
   }
 
   async sendProactiveText(target, text, options = {}) {
+    const route = this.#proactiveTarget(target);
+    return this.#bridge.sendProactiveText(route, text, options);
+  }
+
+  async sendProactiveAttachment(target, file, options = {}) {
+    const route = this.#proactiveTarget(target);
+    return this.#bridge.sendProactiveAttachment(route, file, options);
+  }
+
+  #proactiveTarget(target) {
     if (!this.#status.ready || !this.#bridge) {
       const error = new Error('Discord bot is not connected');
       error.code = 'bot-not-connected';
@@ -647,7 +659,7 @@ export class DiscordRuntime {
       error.code = 'invalid-target';
       throw error;
     }
-    return this.#bridge.sendProactiveText({ channelId }, text, options);
+    return { channelId };
   }
 
   async start() {

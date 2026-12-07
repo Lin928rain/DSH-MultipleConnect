@@ -33,13 +33,12 @@ import {
   isToolError,
   resolveAtInput,
   targetArgsOf,
-  validatePrompt,
   type AtInput,
   type Alarm,
   type ToolError
 } from "./domain.js";
 import { buildAlarm, validateCreateArgs } from "./alarm-factory.js";
-import { MAX_FILE_BYTES, declaredAlarmId, parseScheduleFile, sha256, stableStringify, type DeclaredEntry, type WorkspaceResolver } from "./schedule-file.js";
+import { EXECUTION_KEYS, MAX_FILE_BYTES, declaredAlarmId, parseScheduleFile, sha256, stableStringify, type DeclaredEntry, type WorkspaceResolver } from "./schedule-file.js";
 import type { ProactiveConfig } from "./config.js";
 
 const MAX_REPORTED_ERRORS = 20;
@@ -124,6 +123,10 @@ function handleDefaults(handle: Alarm, entry: DeclaredEntry): Record<string, unk
     respect_quiet_hours: handle.respectQuietHours,
     compaction: handle.compaction ?? DEFAULT_COMPACTION,
     ...(minIdle !== undefined ? { min_idle_seconds: minIdle } : {}),
+    ...(handle.execution && !EXECUTION_KEYS.some((key) => entry.args[key] !== undefined) ? {
+      execution_mode: handle.execution.mode, ptc_script: handle.execution.name,
+      ...(handle.execution.project === undefined ? {} : { ptc_project: handle.execution.project })
+    } : {}),
     ...entry.args
   };
 }
@@ -202,15 +205,6 @@ export async function syncScheduleFiles(deps: ScheduleSyncDeps): Promise<SyncSum
           continue;
         }
         const args = prepared;
-        let prompt: string;
-        try {
-          prompt = validatePrompt(args["prompt"]);
-        } catch (error) {
-          summary.errors.push(file + " [" + entry.id + "]: " + (error instanceof Error ? error.message : String(error)));
-          keptIds.add(alarmId);
-          continue;
-        }
-        args["prompt"] = prompt;
         // Past one-shot moments never fire late: the file describes desired
         // wakes, and a moment already gone is simply not created. Recurring
         // (cron/every/after) entries always proceed.
@@ -233,6 +227,7 @@ export async function syncScheduleFiles(deps: ScheduleSyncDeps): Promise<SyncSum
           keptIds.add(alarmId);
           continue;
         }
+        args["prompt"] = shape.prompt;
         const built = buildAlarm(handle.ownerSessionId, shape, now);
         if (isToolError(built)) {
           summary.errors.push(file + " [" + entry.id + "]: " + built.message);
@@ -272,7 +267,7 @@ export async function syncScheduleFiles(deps: ScheduleSyncDeps): Promise<SyncSum
           log("warn", "schedule files: alarm id " + alarmId + " already exists as a regular alarm; entry skipped.");
           continue;
         }
-        if (existing.status === "in-flight") continue;
+        if (existing.status === "in-flight" || existing.ptcCheckpoint) continue;
         const unchanged = existing.declared !== undefined &&
           existing.declared.hash === alarm.declared?.hash &&
           existing.declared.sourceId === alarm.declared?.sourceId;

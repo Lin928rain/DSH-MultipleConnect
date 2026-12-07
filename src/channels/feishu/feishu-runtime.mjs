@@ -1,3 +1,4 @@
+import { sendMaterializedArtifact } from '../shared/semantic/artifact-delivery.mjs';
 import { createConnectionDiagnostics, atConnectionStage } from '../shared/connection-error.mjs';
 import { readExternalHistory } from './history-reader.mjs';
 import { randomUUID } from 'node:crypto';
@@ -726,23 +727,7 @@ export class FeishuRuntime {
   }
 
   async sendProactiveText(target, text, { signal, format = 'plain', receipt = false } = {}) {
-    if (!this.#status.ready || !this.#client) {
-      const error = new Error('飞书机器人尚未连接');
-      error.code = 'bot-not-connected';
-      throw error;
-    }
-    const receiveIdType = target?.kind === 'user' ? 'open_id'
-      : target?.kind === 'group' ? 'chat_id' : null;
-    const receiveId = target?.kind === 'user'
-      ? nonEmptyString(target?.route?.openId)
-      : target?.kind === 'group'
-        ? nonEmptyString(target?.route?.chatId)
-        : null;
-    if (!receiveIdType || !receiveId) {
-      const error = new TypeError('Invalid Feishu proactive delivery target');
-      error.code = 'invalid-target';
-      throw error;
-    }
+    const { receiveId, receiveIdType } = this.#proactiveTarget(target);
     if (format !== 'plain' && format !== 'markdown') {
       const error = new TypeError('Message format must be plain or markdown');
       error.code = 'bad-request';
@@ -782,6 +767,39 @@ export class FeishuRuntime {
     if (typeof messageId !== 'string' || !messageId || messageId.length > 512 || conversationId !== receiveId)
       throw Object.assign(new Error('send-result-unknown'), { code: 'send-result-unknown' });
     return { sent: true, receipt: { version: 1, messageId, conversationId } };
+  }
+
+  async sendProactiveAttachment(target, file, { signal } = {}) {
+    const { receiveId, receiveIdType } = this.#proactiveTarget(target);
+    const channel = new VerifiedFeishuChannel({ client: this.#client });
+    const activeSignal = signal
+      ? AbortSignal.any([signal, this.#abortController.signal]) : this.#abortController.signal;
+    return sendMaterializedArtifact(file, {
+      sendImage: (item) => channel.sendImage(receiveId, item, { receiveIdType, signal: activeSignal }),
+      sendFile: (item) => channel.sendFile(receiveId, item, { receiveIdType, signal: activeSignal }),
+      signal: activeSignal,
+    });
+  }
+
+  #proactiveTarget(target) {
+    if (!this.#status.ready || !this.#client) {
+      const error = new Error('飞书机器人尚未连接');
+      error.code = 'bot-not-connected';
+      throw error;
+    }
+    const receiveIdType = target?.kind === 'user' ? 'open_id'
+      : target?.kind === 'group' ? 'chat_id' : null;
+    const receiveId = target?.kind === 'user'
+      ? nonEmptyString(target?.route?.openId)
+      : target?.kind === 'group'
+        ? nonEmptyString(target?.route?.chatId)
+        : null;
+    if (!receiveIdType || !receiveId) {
+      const error = new TypeError('Invalid Feishu proactive delivery target');
+      error.code = 'invalid-target';
+      throw error;
+    }
+    return { receiveId, receiveIdType };
   }
 
   async historyChecked(identity, route, query, { signal } = {}) {

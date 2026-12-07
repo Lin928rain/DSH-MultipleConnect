@@ -173,15 +173,19 @@ function ConversationSettings({ botId, rpc, defaults }) {
     before && button(localizeText('加载更多聊天'), () => void load(before), loading));
 }
 
-function ConnectionSettings({ bot, save, rpc }) {
+function ConnectionSettings({ bot, save, rpc, ptcWorkInstalled }) {
   const [draft, setDraft] = React.useState(bot.settings);
   const [busy, setBusy] = React.useState(false);
   const [showChats, setShowChats] = React.useState(false);
-  React.useEffect(() => setDraft(bot.settings), [bot.settings.mode, bot.settings.toolSend, bot.settings.autoNotify, bot.settings.threshold]);
+  React.useEffect(() => setDraft(bot.settings), [bot.settings.mode, bot.settings.toolSend, bot.settings.ptcToolSend, bot.settings.autoNotify, bot.settings.threshold]);
   const patch = (field, value) => setDraft((before) => ({ ...before, [field]: value }));
   const persist = async () => {
     setBusy(true);
-    try { await save('connection.set', { botId: bot.botId, settings: routingPayload(draft, bot.settings) }); }
+    try {
+      const settings = routingPayload(draft, bot.settings);
+      if (!ptcWorkInstalled) delete settings.ptcToolSend;
+      await save('connection.set', { botId: bot.botId, settings });
+    }
     finally { setBusy(false); }
   };
   return h('section', { className: 'dim-globalSection dim-connectCard' },
@@ -190,7 +194,13 @@ function ConnectionSettings({ bot, save, rpc }) {
     h('p', { className: 'dim-connectHint' }, localizeText('新聊天和未单独配置的聊天使用这套默认设置。')),
     h('div', { className: 'dim-connectGrid' }, ...routingFields(draft, patch, localizeText('默认连接模式')),
       field(label('允许 Agent 工具发送', 'Allow Agent tool sending'),
-        h('input', { type: 'checkbox', checked: draft.toolSend, onChange: (event) => patch('toolSend', event.target.checked) }))),
+        h('input', { type: 'checkbox', checked: draft.toolSend, onChange: (event) => patch('toolSend', event.target.checked) })),
+      ptcWorkInstalled && field(localizeText('允许 PTC 脚本发送'),
+        h('select', { value: String(draft.ptcToolSend ?? 'inherit'),
+          onChange: (event) => patch('ptcToolSend', event.target.value === 'inherit' ? null : event.target.value === 'true') },
+        h('option', { value: 'inherit' }, localizeText('跟随 Agent')),
+        h('option', { value: 'true' }, localizeText('允许')),
+        h('option', { value: 'false' }, localizeText('禁止'))))),
     h('div', { className: 'dim-connectActions' },
       h('button', { type: 'button', className: 'dim-deliveryButton', 'aria-expanded': showChats,
         onClick: () => setShowChats((open) => !open) }, showChats ? localizeText('收起聊天') : localizeText('管理聊天')),
@@ -202,6 +212,7 @@ function RoutingConnections({ status, save, rpc, channel }) {
   const bots = (status?.bots ?? []).filter((bot) => !channel || bot.channel === channel);
   return bots.map((bot) => h(ConnectionSettings, {
     key: bot.botId, bot: { ...bot, name: status.snowluma.find((item) => item.botId === bot.botId)?.name }, save, rpc,
+    ptcWorkInstalled: status.ptcWorkInstalled,
   }));
 }
 

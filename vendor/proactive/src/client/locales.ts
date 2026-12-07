@@ -35,6 +35,14 @@ export interface ProactivePanelCopy {
   alarms: string;
   session: string;
   prompt: string;
+  executionMode: string;
+  wakeAgent: string;
+  scriptOnly: string;
+  scriptThenAgent: string;
+  scriptProject: string;
+  targetProject: string;
+  savedScript: string;
+  scriptPresetHint: string;
   promptPlaceholder: string;
   state: string;
   nextDue: string;
@@ -173,6 +181,14 @@ export const zh: ProactivePanelCopy = {
   alarms: "闹钟",
   session: "所属会话",
   prompt: "唤醒指令",
+  executionMode: "执行方式",
+  wakeAgent: "唤醒 Agent",
+  scriptOnly: "仅运行 PTC 脚本",
+  scriptThenAgent: "先运行 PTC 脚本，再唤醒 Agent",
+  scriptProject: "脚本来源项目",
+  targetProject: "目标会话的项目",
+  savedScript: "已保存的 PTC 脚本",
+  scriptPresetHint: "目标会话的预设需要启用 PTCWork 执行器。",
   promptPlaceholder: "例如：确认今天的待办进度",
   state: "状态",
   nextDue: "下次触发",
@@ -305,6 +321,14 @@ export const en: ProactivePanelCopy = {
   alarms: "alarms",
   session: "Owner session",
   prompt: "Wake-up instruction",
+  executionMode: "Action",
+  wakeAgent: "Wake Agent",
+  scriptOnly: "Run PTC script only",
+  scriptThenAgent: "Run PTC script, then wake Agent",
+  scriptProject: "Script source project",
+  targetProject: "Target conversation’s project",
+  savedScript: "Saved PTC script",
+  scriptPresetHint: "The target conversation’s preset must use the PTCWork executor.",
   promptPlaceholder: "e.g. check on today's todo progress",
   state: "State",
   nextDue: "Next due",

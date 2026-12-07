@@ -382,12 +382,14 @@ export class VerifiedFeishuChannel {
     signal,
     replyInThread = false,
     onReplyThreadId,
+    receiveIdType = 'chat_id',
   } = {}) {
     return this.#sendArtifact(chatId, file, {
       replyTo,
       signal,
       replyInThread,
       onReplyThreadId,
+      receiveIdType,
       messageType: 'file',
       presentation: 'feishu-file',
     });
@@ -398,12 +400,14 @@ export class VerifiedFeishuChannel {
     signal,
     replyInThread = false,
     onReplyThreadId,
+    receiveIdType = 'chat_id',
   } = {}) {
     return this.#sendArtifact(chatId, file, {
       replyTo,
       signal,
       replyInThread,
       onReplyThreadId,
+      receiveIdType,
       messageType: 'image',
       presentation: 'feishu-image',
     });
@@ -457,6 +461,7 @@ export class VerifiedFeishuChannel {
     signal,
     replyInThread = false,
     onReplyThreadId,
+    receiveIdType,
     messageType,
     presentation,
   }) {
@@ -521,7 +526,7 @@ export class VerifiedFeishuChannel {
           },
         }
       : {
-          params: { receive_id_type: 'chat_id' },
+          params: { receive_id_type: receiveIdType },
           data: { receive_id: chatId, msg_type: messageType, content, uuid },
         };
     const send = () => {

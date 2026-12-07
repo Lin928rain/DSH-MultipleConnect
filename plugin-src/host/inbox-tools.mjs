@@ -29,7 +29,7 @@ function publicMessage(message, offset = 0) {
     attachments: attachments?.map(attachmentMetadata) ?? [] };
 }
 
-export function installInboxTools(ctx, runtime, delivery) {
+export function installInboxTools(ctx, runtime, delivery, installedPtcWork) {
   if (!ctx.tools?.register) return;
   const { store, storage } = runtime;
   async function canRead(args) {
@@ -69,14 +69,17 @@ export function installInboxTools(ctx, runtime, delivery) {
         const available = !args.before && !args.chatId ? provider?.conversations?.() : [];
         return { items, availableConversations: available?.filter(({ conversationId }) => !ids.has(conversationId)) };
       }
-      return { items: await Promise.all((await delivery.listBots()).map(async (bot) => ({
-        ...bot,
-        mode: store.settings(bot.botId).mode,
-        toolSend: store.settings(bot.botId).toolSend,
-        readCapabilities: runtime.provider(bot.botId)?.capabilities ?? [],
-        targets: (await delivery.listTargets(bot.botId).catch(() => ({ targets: [] }))).targets
-          .map(({ targetId, name, kind }) => ({ targetId, name, kind })),
-      }))) };
+      const installed = await installedPtcWork?.();
+      return { items: await Promise.all((await delivery.listBots()).map(async (bot) => {
+        const { mode, toolSend, ptcToolSend } = store.settings(bot.botId);
+        return {
+          ...bot, mode, toolSend,
+          ...(installed === true ? { ptcToolSend: ptcToolSend ?? toolSend } : {}),
+          readCapabilities: runtime.provider(bot.botId)?.capabilities ?? [],
+          targets: (await delivery.listTargets(bot.botId).catch(() => ({ targets: [] }))).targets
+            .map(({ targetId, name, kind }) => ({ targetId, name, kind })),
+        };
+      })) };
     },
   });
   ctx.tools.register({

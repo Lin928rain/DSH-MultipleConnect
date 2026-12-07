@@ -235,6 +235,11 @@ export interface DeclaredSource {
   sourceId?: string;
 }
 
+export type AlarmExecution = { mode: "script" | "script_then_agent"; name: string; project?: string };
+export type PtcCheckpoint =
+  | { stage: "running"; sessionId: string; revision: string }
+  | { stage: "done" | "wake_queued"; sessionId: string; revision: string; output: string };
+
 export interface Alarm {
   id: string;
   /** Creator session; scopes proactive_list/cancel and the panel ownership guard. */
@@ -244,6 +249,8 @@ export interface Alarm {
   type: AlarmType;
   trigger: AlarmTrigger;
   prompt: string;
+  execution?: AlarmExecution;
+  ptcCheckpoint?: PtcCheckpoint;
   /** true = defer inside quiet hours and gate by the daily budget; false = user-requested, exempt from both. */
   respectQuietHours: boolean;
   /** IANA zone for cron/every alignment and quiet-hours display; "UTC" default. */
@@ -301,6 +308,7 @@ export type AlarmView = {
   targetModel?: string;
   respectQuietHours: boolean;
   prompt: string;
+  execution?: AlarmExecution;
   nextDueAt: string;
   state: "scheduled" | "overdue" | "in-flight" | "completed" | "cancelled" | "failed" | "paused";
   deliveryMode: "host";
@@ -680,6 +688,7 @@ export function toAlarmView(alarm: Alarm, now: number): AlarmView {
     ...("model" in alarm.target && alarm.target.model !== undefined ? { targetModel: alarm.target.model } : {}),
     respectQuietHours: alarm.respectQuietHours,
     prompt: alarm.prompt,
+    ...(alarm.execution === undefined ? {} : { execution: alarm.execution }),
     nextDueAt: alarm.nextDueAt,
     state: overdue ? "overdue" : alarm.status,
     deliveryMode: "host",

@@ -1,4 +1,8 @@
 import { execFile } from 'node:child_process';
+import { mkdtemp, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
@@ -187,6 +191,63 @@ export class MacOSMessagesApi {
         throw permissionError('messages-automation-permission-required', '请在系统设置中允许 DeepSeek Harness 自动化控制 Messages。', error);
       }
       throw error;
+    }
+  }
+
+  async sendFile({ chatGuid, file, signal }) {
+    const target = normalizeChatGuid(chatGuid);
+    const recipient = target.split(';').at(-1) || target;
+    const fileName = basename(file.fileName);
+    signal?.throwIfAborted();
+    const after = await this.getLatestMessageRowId();
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-imessage-'));
+    const path = join(directory, fileName);
+    try {
+      await writeFile(path, file.bytes, { flag: 'wx', mode: 0o600, signal });
+      const script = `set attachmentFile to POSIX file ${appleScriptString(path)} as alias
+        tell application "Messages"
+          set serviceList to every service whose service type = iMessage
+          if (count of serviceList) is 0 then error "No iMessage service is available"
+          set targetBuddy to buddy ${appleScriptString(recipient)} of (item 1 of serviceList)
+          send attachmentFile to targetBuddy
+        end tell`;
+      signal?.throwIfAborted();
+      try {
+        await this.#osascript(script);
+      } catch (error) {
+        if (/not authorized|(-1743)|assistive/i.test(String(error?.stderr ?? error))) {
+          throw permissionError('artifact-permission-required', 'macOS Messages automation permission is required.', error);
+        }
+        throw permissionError('artifact-delivery-uncertain', 'macOS Messages did not confirm the attachment. Check the chat before retrying.', error);
+      }
+      const query = `SELECT DISTINCT m.ROWID, m.is_sent, m.error FROM message m
+        JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
+        JOIN chat c ON c.ROWID = cmj.chat_id
+        JOIN message_attachment_join maj ON maj.message_id = m.ROWID
+        JOIN attachment a ON a.ROWID = maj.attachment_id
+        WHERE m.ROWID > ${after} AND m.is_from_me = 1 AND c.guid = ${sqlString(target)}
+          AND a.transfer_name = ${sqlString(fileName)}
+        ORDER BY m.ROWID LIMIT 2;`;
+      const expires = Date.now() + DEFAULT_TIMEOUT_MS;
+      while (Date.now() < expires && !signal?.aborted) {
+        let rows;
+        try {
+          const { stdout } = await this.#execFile('/usr/bin/sqlite3', ['-json', this.#dbPath, query], {
+            ...this.#execFileOptions, signal,
+          });
+          rows = decodeRows(stdout);
+        } catch {
+          break;
+        }
+        if (rows.length > 1) break;
+        if (rows[0]?.error) throw permissionError('artifact-provider-rejected', 'macOS Messages rejected the attachment.');
+        if (rows[0]?.is_sent === 1) return { sent: true };
+        await delay(300, undefined, { signal }).catch(() => undefined);
+      }
+      throw permissionError('artifact-delivery-uncertain', 'macOS Messages did not confirm the attachment. Check the chat before retrying.');
+    } finally {
+      await unlink(path).catch(() => undefined);
+      await rmdir(directory).catch(() => undefined);
     }
   }
 }

@@ -12,7 +12,7 @@
 npm ci
 npm run build
 npm pack
-dsh plugin --profile web add ./dsh-multiple-connect-0.2.9.tgz
+dsh plugin --profile web add ./dsh-multiple-connect-1.0.0.tgz
 ```
 
 重新启动 DSH 后，在「设置 → DSH-MultipleConnect → 通用设置」打开主对话、配置连接模式。若曾安装旧 IM 插件，先在同一 profile 中停用旧插件，避免两个宿主连接同一个机器人。原渠道沿用已有配置及凭据存储，新的连接模式与发送授权独立保存，默认全部外连、禁用工具发送和自动推送。已有 DSH 会话仍可以从原工作区访问。
@@ -25,7 +25,8 @@ dsh plugin --profile web add ./dsh-multiple-connect-0.2.9.tgz
 - 每个连接可保存默认模式、外连自动提醒开关和累计条数。在渠道页打开「聊天与连接模式 → 管理聊天」，可按群聊、私聊、频道或该渠道可识别的话题单独设置。新聊天和未单独配置的聊天继承默认配置，Telegram 群内话题也可继承所在群的配置。
 - 内连和外连共用消息库，保存正文、引用、可用的转发结构和附件引用。开启外连提醒后，每个聊天独立累计，提醒只包含来源和数量。更改提醒规则会为受影响的聊天重新计数。
 - `list_im_conversations` 列出连接及聊天，`read_im_messages` 分页读取两种模式的历史。两者的 `before` 使用上一页的末尾游标。`read_im_resources` 展开引用、转发或查询平台资源，`open_im_attachment` 按需下载一项附件。
-- `send_im` 需要 `botId`、`targetId` 和 `text`。宿主在投递前检查目标连接的「允许 Agent 工具发送」。主对话在内连回合中的原路回复使用独立权限路径。
+- `send_im` 需要 `botId`、`targetId`，并接受 `text` 或工作区内的 `path`。每次调用发送一条文字或一件附件，可以用 `as` 指定图片、文件等呈现方式。单件主动发送上限为 50 MiB，Snowluma 限 8 MiB，其他平台也可有更低的上限。主对话在内连回合中的原路回复使用独立权限路径。
+- 同一 DSH profile 安装 [DSH-PTCWork](https://github.com/Lin928rain/DSH-PTCWork/releases) 后，在各渠道的「聊天与连接模式」可配置每个连接的「允许 PTC 脚本发送」。默认「跟随 Agent」，也可独立允许或禁止。已保存脚本、临时 `run_code` 和定时执行的脚本调用 `send_im` 时都检查这项权限。
 - 保留 `message_break`、支持渠道的流式输出和输入中状态。移除了模拟阅读停顿、模拟分段等待和闹钟随机抖动。
 
 ## Snowluma
@@ -43,6 +44,10 @@ OneBot、飞书、QQ 官方机器人、微信 iLink 和 Telegram 收到附件时
 ## 主动唤醒
 
 在 DSH「主动唤醒」设置中管理一次性闹钟、周期闹钟、Cron、文件时间表、免打扰和历史。主对话中创建且省略目标的原地唤醒闹钟跟随当前主对话。
+
+在 DSH `0.2.2-rc.5` 的同一 profile 安装并启用 [PTCWork v0.2.1](https://github.com/Lin928rain/DSH-PTCWork/releases/tag/v0.2.1) 或兼容版本后，闹钟可以选择「唤醒 Agent」「仅运行 PTC 脚本」或「先运行 PTC 脚本，再唤醒 Agent」。脚本模式的目标会话预设需要启用 PTCWork 执行器。脚本使用目标会话的工作目录和工具权限，运行历史记录所用版本、结果摘要或错误。组合任务在脚本成功后才唤醒 Agent。
+
+工具 `proactive_set`、`proactive_update` 和文件时间表支持 `execution_mode`（`agent`、`script` 或 `script_then_agent`）、`ptc_script` 和可选的 `ptc_project`。省略项目时使用目标会话的项目。纯脚本任务可省略 `prompt`。
 
 闹钟、DSH 定时任务和外连消息达到提醒阈值唤醒主对话时，助手正文默认留在 DSH。需要通知时，让 Agent 先成功调用 `set_im_reply_delivery({ enabled: true })`，随后定稿的正文会立即逐段发送。调用 `set_im_reply_delivery({ enabled: false })` 可在本轮恢复静默。平台用户直接发起的对话默认开启，沿用原会话的回复方式。静默期间的正文不会补发。
 
