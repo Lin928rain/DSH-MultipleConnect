@@ -147,6 +147,8 @@ export type PanelResult = { ok: true; snapshot: PanelSnapshot } | { ok: false; e
 export interface PanelCreateForm {
   prompt: string;
   executionMode?: "agent" | "script" | "script_then_agent";
+  runWhileBusy?: boolean;
+  important?: boolean;
   ptcProject?: string;
   ptcScript?: string;
   kind: "once" | "every" | "cron" | "file";
@@ -193,7 +195,9 @@ export function createArgsFromForm(form: PanelCreateForm): Record<string, unknow
     args["execution_mode"] = form.executionMode;
     args["ptc_script"] = (form.ptcScript ?? "").trim();
     if (form.ptcProject) args["ptc_project"] = form.ptcProject;
+    if (form.executionMode === "script" && form.runWhileBusy) args["run_while_busy"] = true;
   }
+  if (form.important) args["important"] = true;
   if (form.kind === "file") {
     // Always sent (even empty) so an unfinished form yields the path error
     // rather than "exactly one selector is required".
@@ -215,7 +219,7 @@ export function createArgsFromForm(form: PanelCreateForm): Record<string, unknow
   }
   // Jitter is a first-class knob on all three types (v2: once/every/cron all
   // accept a per-occurrence random delay); stale zero values are simply dropped.
-  if (form.minIdleSeconds !== undefined && form.minIdleSeconds > 0) args["min_idle_seconds"] = form.minIdleSeconds;
+  if (!args["run_while_busy"] && form.minIdleSeconds !== undefined && form.minIdleSeconds > 0) args["min_idle_seconds"] = form.minIdleSeconds;
   if (form.timeZone !== undefined && form.timeZone !== "") args["time_zone"] = form.timeZone;
   if (form.respectQuietHours !== undefined) args["respect_quiet_hours"] = form.respectQuietHours;
   if (form.compaction !== undefined) args["compaction"] = form.compaction;

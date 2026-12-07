@@ -188,10 +188,15 @@ export async function apply(ctx: Context, integration: {
         return driver.fire(alarm);
       }
       const target = alarm.target;
+      const waitingFor = alarm.important ? alarm.waitingFor : undefined;
+      if (waitingFor && waitingFor !== CURRENT_MAIN && (target.mode === "resume" || target.mode === "workspace")
+        && !integration.archived?.(waitingFor)) {
+        return driver.fire({ ...alarm, target: { mode: "resume", sourceType: "session", sessionId: waitingFor } });
+      }
       if ((target.mode === "resume" || target.mode === "fork") && "sessionId" in target) {
         if (target.sessionId === CURRENT_MAIN) {
           const sessionId = await integration.currentMain?.();
-          if (!sessionId) return { outcome: "busy" };
+          if (!sessionId) return { outcome: "busy", sessionId: CURRENT_MAIN };
           return driver.fire({ ...alarm, target: { ...target, sessionId } });
         }
         if (target.sessionId && integration.archived?.(target.sessionId)) {
@@ -213,8 +218,8 @@ export async function apply(ctx: Context, integration: {
   const hostLog = (level: "info" | "warn" | "error", message: string) => ctx.logger[level](message);
   // Newer DSH keeps subagent membership outside the Agent registry.
   const agents = ctx.agents as typeof ctx.agents & { roots?: () => readonly Agent[] };
-  const acceptsTools = (agent: Agent): boolean => agents.roots?.().includes(agent)
-    ?? (agent.session.header.origin !== "subagent");
+  const acceptsTools = (agent: Agent): boolean => agent.session.header.origin !== "subagent"
+    && (agents.roots?.().includes(agent) ?? true);
   const registered = new WeakSet<Agent>();
   const registerOne = (agent: Agent) => {
     if (registered.has(agent)) return;
@@ -238,6 +243,9 @@ export async function apply(ctx: Context, integration: {
     registerOne(agent);
     return undefined;
   });
+  const stopIdle = ctx.on("agent/status", ({ agent, status }) => {
+    if (status === "idle") scheduler.recheckWaiting(agent.session.id);
+  }, { global: true });
   for (const existing of agents.roots?.() ?? agents.list()) {
     registerOne(existing);
   }
@@ -302,6 +310,7 @@ export async function apply(ctx: Context, integration: {
 
   return async () => {
     stopCreated();
+    stopIdle();
     for (const dispose of extraDisposers) dispose();
     scheduler.stop();
     await store.persist().catch(() => undefined);

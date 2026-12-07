@@ -235,7 +235,7 @@ export interface DeclaredSource {
   sourceId?: string;
 }
 
-export type AlarmExecution = { mode: "script" | "script_then_agent"; name: string; project?: string };
+export type AlarmExecution = { mode: "script" | "script_then_agent"; name: string; project?: string; runWhileBusy?: boolean };
 export type PtcCheckpoint =
   | { stage: "running"; sessionId: string; revision: string }
   | { stage: "done" | "wake_queued"; sessionId: string; revision: string; output: string };
@@ -251,6 +251,10 @@ export interface Alarm {
   prompt: string;
   execution?: AlarmExecution;
   ptcCheckpoint?: PtcCheckpoint;
+  important?: boolean;
+  /** Preserve the occurrence's position when the scheduler moves the next check. */
+  originalDueAt?: string;
+  waitingFor?: string;
   /** true = defer inside quiet hours and gate by the daily budget; false = user-requested, exempt from both. */
   respectQuietHours: boolean;
   /** IANA zone for cron/every alignment and quiet-hours display; "UTC" default. */
@@ -309,6 +313,8 @@ export type AlarmView = {
   respectQuietHours: boolean;
   prompt: string;
   execution?: AlarmExecution;
+  important?: boolean;
+  waitingSince?: string;
   nextDueAt: string;
   state: "scheduled" | "overdue" | "in-flight" | "completed" | "cancelled" | "failed" | "paused";
   deliveryMode: "host";
@@ -689,6 +695,8 @@ export function toAlarmView(alarm: Alarm, now: number): AlarmView {
     respectQuietHours: alarm.respectQuietHours,
     prompt: alarm.prompt,
     ...(alarm.execution === undefined ? {} : { execution: alarm.execution }),
+    ...(alarm.important ? { important: true } : {}),
+    ...(alarm.status === "scheduled" && alarm.waitingFor && alarm.originalDueAt ? { waitingSince: alarm.originalDueAt } : {}),
     nextDueAt: alarm.nextDueAt,
     state: overdue ? "overdue" : alarm.status,
     deliveryMode: "host",
@@ -705,6 +713,15 @@ export function toAlarmView(alarm: Alarm, now: number): AlarmView {
     ...(alarm.declared !== undefined ? { declaredFile: alarm.declared.file, declaredEntry: alarm.declared.entry } : {}),
     ...(alarm.type === "file" && "file" in alarm.trigger ? { scheduleFile: alarm.trigger["file"] } : {})
   };
+}
+
+export function compareAlarmDue(left: Alarm, right: Alarm): number {
+  return instantEpoch(left.originalDueAt ?? left.nextDueAt) - instantEpoch(right.originalDueAt ?? right.nextDueAt)
+    || left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id);
+}
+
+export function runsScriptIndependently(alarm: Alarm): boolean {
+  return alarm.execution?.mode === "script" && alarm.execution.runWhileBusy === true;
 }
 
 export function internalError(): ToolError {

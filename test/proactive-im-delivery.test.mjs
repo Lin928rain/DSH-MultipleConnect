@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { scheduledPtcIntegration } from '../plugin-src/host/scheduled-ptc.mjs';
@@ -78,6 +79,20 @@ test('the proactive form and declared schedule validate script actions with opti
     ptc_script: 'brief', entries: [{ id: 'first', after_seconds: 1 }, { id: 'second', after_seconds: 2, execution_mode: 'agent' }] }));
   assert.equal(file.entries[0].args.ptc_script, 'brief');
   assert.equal(file.entries[1].args.ptc_script, undefined);
+  const settings = { ...form, runWhileBusy: true, important: true, minIdleSeconds: 60 };
+  const wire = createArgsFromForm(settings);
+  assert.equal(wire.important, true);
+  assert.equal(wire.run_while_busy, true);
+  assert.equal(wire.min_idle_seconds, undefined);
+  assert.equal(validateCreateArgs(wire, 'DUMMYIDxxxxxxxxx').execution.runWhileBusy, true);
+  assert.equal(validateCreateArgs({ ...wire, execution_mode: 'script_then_agent' }, 'DUMMYIDxxxxxxxxx').code, 'invalid_trigger');
+  const declared = parseScheduleFile('alarms.json', JSON.stringify({ version: 1, execution_mode: 'script',
+    ptc_script: 'brief', important: true, run_while_busy: true,
+    entries: [{ id: 'first', after_seconds: 1 }, { id: 'second', after_seconds: 2, execution_mode: 'agent', important: false }] }));
+  assert.equal(declared.entries[0].args.run_while_busy, true);
+  assert.equal(declared.entries[0].args.important, true);
+  assert.equal(declared.entries[1].args.run_while_busy, undefined);
+  assert.equal(declared.entries[1].args.important, false);
 });
 
 test('the scheduled runner goes through the scoped host executor without a model step', async () => {
@@ -152,8 +167,7 @@ test('a busy wake retries only the Agent stage and keeps the script result acros
   });
   const driver = getDriver();
   const scheduler = new ProactiveScheduler({ store, config: DEFAULT_CONFIG, log() {}, runWake: (task) => driver.fire(task) });
-  assert.equal(await scheduler.fireOne(alarm, now), 'retry');
-  scheduler.deferRetry(alarm, 500);
+  assert.equal(await scheduler.fireOne(alarm, now), 'deferred');
   await store.persist();
   ({ store } = await ProactiveStore.load(dataDir));
   const pending = store.getAlarm(alarm.id);
@@ -166,6 +180,184 @@ test('a busy wake retries only the Agent stage and keeps the script result acros
   assert.equal(recovered.ptcCheckpoint.stage, 'wake_queued');
   assert.equal((await getDriver().fire(recovered)).retry, false);
   assert.equal(executions, 1);
+});
+
+test('independent scripts use an isolated Agent with the source preset and policies', async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'scheduled-ptc-independent-'));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  const { store } = await ProactiveStore.load(dataDir);
+  const sessionId = 'source-session';
+  const events = [{ type: 'sandbox/mode', data: { mode: 'read-only' } },
+    { type: 'working-directory/change', data: { cwd: dataDir } }];
+  const source = {
+    session: { id: sessionId, header: { cwd: tmpdir(), agentPreset: 'ptc-preset' }, events },
+    runMaintenance: () => assert.fail('the busy source must never be claimed'),
+  };
+  const currentPreset = [];
+  const workerEvents = [];
+  let guard;
+  let mirror;
+  let disposed = false;
+  const agentCtx = {
+    on(name, callback) { if (name === 'session/event') mirror = callback; },
+    get: () => ({
+      guard: (callback) => { guard = callback; },
+      executable: (name, agent) => agent === source && name === 'read',
+      checkGuards: () => undefined,
+    }),
+  };
+  const worker = {
+    session: {
+      header: {},
+      requestHeader() {},
+      append: (type, data) => workerEvents.push({ type, data }),
+    },
+    runMaintenance: (job) => job(new AbortController().signal),
+    followup: () => assert.fail('script-only execution must have no model round'),
+  };
+  const options = { after_seconds: 1, execution_mode: 'script', ptc_script: 'daily', run_while_busy: true, min_idle_seconds: 600 };
+  const { alarm } = buildAlarm(sessionId, validateCreateArgs(options, sessionId), Date.now());
+  store.addAlarm({ ...alarm, status: 'in-flight' });
+  const driver = new WakeDriver({
+    store, config: DEFAULT_CONFIG, log() {},
+    agents: {
+      get: (id) => id === sessionId ? source : undefined,
+      create: async ({ sessionId: id, meta, setup }) => {
+        assert.notEqual(id, sessionId);
+        assert.deepEqual(meta, { parentSession: sessionId, cwd: tmpdir(), agentPreset: 'ptc-preset', origin: 'subagent' });
+        worker.session.header = meta;
+        await setup(agentCtx, worker);
+        return { agent: worker, dispose: async () => { disposed = true; } };
+      },
+    },
+    agentPresets: { mount: async (_ctx, id) => { currentPreset.push(id); } },
+    ptc: { prepare: (agent) => {
+      assert.equal(agent, worker);
+      return { revision: 'r', run: async () => 'script ran' };
+    } },
+  });
+  assert.equal((await driver.fire(alarm)).outcome, 'ok');
+  assert.deepEqual(currentPreset, ['ptc-preset']);
+  assert.deepEqual(workerEvents, events);
+  assert.equal(guard({ name: 'read' }), undefined);
+  assert.match(guard({ name: 'write' }), /does not permit/);
+  mirror(source.session, { type: 'sandbox/mode', data: { mode: 'workspace-write' } });
+  assert.deepEqual(workerEvents.at(-1).data, { mode: 'workspace-write' });
+  assert.equal(disposed, true);
+});
+
+test('important alarms preserve original order across waits and restart while ordinary jobs keep their busy limit', async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'proactive-priority-'));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  let { store } = await ProactiveStore.load(dataDir);
+  const base = Date.now();
+  let now = base + 1000;
+  let busy = true;
+  const fired = [];
+  const put = (prompt, seconds, sessionId, important) => {
+    const spec = validateCreateArgs({ after_seconds: seconds, prompt, important }, sessionId);
+    const { alarm } = buildAlarm(sessionId, spec, base);
+    store.addAlarm(alarm);
+    return alarm;
+  };
+  const later = put('second important', 2, 'target-session', true);
+  const earlier = put('first important', 1, 'target-session', true);
+  const unrelated = put('other target', 1, 'other-session', true);
+  const ordinary = put('ordinary', 1, 'busy-ordinary', false);
+  const repeating = put('periodic', 600, 'target-session', true);
+  store.replaceAlarm({ ...repeating, type: 'every', trigger: { everySeconds: 600, anchor: new Date(base).toISOString() } });
+  const makeScheduler = (config = DEFAULT_CONFIG) => {
+    const get = (id) => {
+      const events = [];
+      return {
+        session: { get seq() { return events.length; }, events },
+        runMaintenance(job) {
+          if (id === 'busy-ordinary' || (id === 'target-session' && busy)) throw new Error('busy');
+          return job();
+        },
+        followup(message) {
+          const body = message.content[0].text;
+          fired.push(['first important', 'second important', 'other target', 'periodic'].find((name) => body.includes(name)));
+          events.push(start, { type: 'user/message', data: message });
+        },
+        async whenIdle() { events.push(end('completed')); },
+      };
+    };
+    const driver = new WakeDriver({ store, config, now: () => now, log() {}, agents: { get } });
+    return new ProactiveScheduler({ store, config, now: () => now, log() {}, runWake: (alarm) => driver.fire(alarm) });
+  };
+  let scheduler = makeScheduler();
+  const lane = { independent: false, bootHandled: true };
+  await scheduler.drive(lane);
+  assert.deepEqual(fired, [unrelated.prompt]);
+  assert.equal(store.getAlarm(earlier.id).originalDueAt, earlier.nextDueAt);
+  now = base + 2000;
+  busy = false;
+  await scheduler.drive(lane);
+  assert.deepEqual(fired, [unrelated.prompt], 'later work cannot pass a head waiting for its next check');
+  busy = true;
+  for (let i = 0; i < 24; i++) {
+    now += 30_000;
+    await scheduler.drive(lane);
+  }
+  assert.equal(store.getAlarm(earlier.id).status, 'scheduled');
+  assert.equal(store.getAlarm(later.id).status, 'scheduled');
+  assert.equal(store.getAlarm(ordinary.id).status, 'completed');
+  assert.equal(store.getAlarm(repeating.id).status, 'scheduled');
+  await store.persist();
+  ({ store } = await ProactiveStore.load(dataDir));
+  assert.equal(store.getAlarm(later.id).originalDueAt, later.nextDueAt);
+  assert.equal(store.getAlarm(earlier.id).waitingFor, 'target-session');
+  scheduler = makeScheduler({ ...DEFAULT_CONFIG, bootOverduePolicy: 'drop' });
+  busy = false;
+  now += 60_000;
+  await scheduler.drive({ independent: false });
+  assert.deepEqual(fired, [unrelated.prompt, earlier.prompt, later.prompt, repeating.prompt]);
+  assert.equal(store.getAlarm(earlier.id).waitingFor, undefined);
+  const next = store.getAlarm(repeating.id);
+  assert.equal(next.runCount, 1);
+  assert.ok(Date.parse(next.nextDueAt) > now);
+  assert.equal(next.originalDueAt, undefined);
+  await store.persist();
+});
+
+test('independent alarms run while an earlier alarm is still driving the Agent', { timeout: 5000 }, async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'proactive-two-lanes-'));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  const { store } = await ProactiveStore.load(dataDir);
+  const base = Date.now();
+  const sessionId = 'target-session';
+  const wake = buildAlarm(sessionId, validateCreateArgs({ after_seconds: 1, prompt: 'Wake' }, sessionId), base).alarm;
+  const script = buildAlarm(sessionId, validateCreateArgs({
+    after_seconds: 2, execution_mode: 'script', ptc_script: 'daily', run_while_busy: true,
+  }, sessionId), base).alarm;
+  store.addAlarm(wake);
+  store.addAlarm(script);
+  const release = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  const scheduler = new ProactiveScheduler({
+    store, config: DEFAULT_CONFIG, now: () => base + 3000, log() {},
+    runWake: async (alarm) => {
+      if (alarm.id === wake.id) {
+        entered.resolve();
+        await release.promise;
+      } else {
+        await entered.promise;
+      }
+      return { outcome: 'ok', analysis: { decision: 'no_reply', budgetDelta: 0 } };
+    },
+  });
+  t.after(() => { release.resolve(); scheduler.stop(); });
+  scheduler.start();
+  try {
+    while (store.getAlarm(script.id).status !== 'completed') await delay(5);
+    assert.equal(store.getAlarm(wake.id).status, 'in-flight');
+  } finally {
+    release.resolve();
+  }
+  while (store.getAlarm(wake.id).status !== 'completed') await delay(5);
+  scheduler.stop();
+  await store.persist();
 });
 
 test('a scheduled wake can finish quietly or explicitly reclaim its DSH turn', () => {

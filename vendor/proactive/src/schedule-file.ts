@@ -29,17 +29,16 @@ export const MAX_FILE_BYTES = 256 * 1024;
 export const MAX_ENTRIES_PER_FILE = 200;
 
 /** Keys a schedule file may carry at the top level (besides version/entries). */
-export const EXECUTION_KEYS = ["execution_mode", "ptc_script", "ptc_project"] as const;
-const FILE_DEFAULT_KEYS = ["time_zone", "respect_quiet_hours", "compaction", "min_idle_seconds", "target", ...EXECUTION_KEYS] as const;
+export const EXECUTION_KEYS = ["execution_mode", "ptc_script", "ptc_project", "run_while_busy"] as const;
+const SCALAR_KEYS = ["time_zone", "respect_quiet_hours", "compaction", "min_idle_seconds", "important"] as const;
+const FILE_DEFAULT_KEYS = [...SCALAR_KEYS, "target", ...EXECUTION_KEYS] as const;
 /** Keys one entry may carry (selectors + prompt + knobs + nested target). */
 const ENTRY_KEYS = [
   "id", "prompt", "at", "after_seconds", "every_seconds", "cron",
-  "time_zone", "respect_quiet_hours", "compaction", "min_idle_seconds", "target", ...EXECUTION_KEYS
+  ...FILE_DEFAULT_KEYS
 ] as const;
 /** Keys allowed inside a nested `target` object (mirrors the flat target_* dialect). */
 const TARGET_KEYS = ["mode", "workspace_path", "workspace_id", "session_id", "preset_id", "provider", "model"] as const;
-/** Scalar entry/file defaults (target is handled separately: whole-layer selection). */
-const SCALAR_KEYS = ["time_zone", "respect_quiet_hours", "compaction", "min_idle_seconds"] as const;
 /** Entry-only keys copied verbatim: the prompt and the four firing selectors. */
 const ENTRY_SCALAR_KEYS = ["prompt", "at", "after_seconds", "every_seconds", "cron", ...SCALAR_KEYS] as const;
 

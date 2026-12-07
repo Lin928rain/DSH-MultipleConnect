@@ -54,8 +54,9 @@ import type { Context } from "@deepseek-ai/cordis";
 import type { Agent, AgentOptions, ModelSelection, ModelSelectionRef } from "@deepseek-ai/dsh-agent";
 import { installModelSelection } from "@deepseek-ai/dsh-agent";
 import type { EpochHeader, SessionEvent, SessionHeader } from "@deepseek-ai/dsh-session";
+import type { ToolsService } from "@deepseek-ai/dsh-tools";
 import { randomUUID } from "node:crypto";
-import { DEFAULT_COMPACTION, targetSourceOf, type Alarm, type AlarmCompaction, type AlarmExecution, type AlarmTarget, type PtcCheckpoint, type RunDecision } from "./domain.js";
+import { compareAlarmDue, DEFAULT_COMPACTION, instantEpoch, runsScriptIndependently, targetSourceOf, type Alarm, type AlarmCompaction, type AlarmExecution, type AlarmTarget, type PtcCheckpoint, type RunDecision } from "./domain.js";
 import type { ProactiveStore } from "./store.js";
 import type { ProactiveConfig } from "./config.js";
 import { analyzeWakeTurn, type MinimalEvent } from "./observer.js";
@@ -87,7 +88,7 @@ export interface WakeAnalysisResult {
 
 export type WakeFireResult =
   | { outcome: "ok"; analysis: WakeAnalysisResult; /** The session the wake actually ran in. */ sessionId: string }
-  | { outcome: "busy" }
+  | { outcome: "busy"; sessionId?: string; retryAtMs?: number }
   | { outcome: "failed"; error: string; sessionId?: string; retry?: false }
   /** Nothing to wake (workspace/preset source resolved to no eligible session): the scheduler records a skip and advances — no retry, no budget. */
   | { outcome: "skipped"; skipReason: string }
@@ -179,7 +180,7 @@ export interface CreateFacadeOptions {
   seed?: readonly SessionEvent[];
   agentOptions?: AgentOptions;
   setup?: WakeSetup;
-  meta?: { cwd?: string; parentSession?: string; seedLength?: number; agentPreset?: string };
+  meta?: { cwd?: string; parentSession?: string; seedLength?: number; agentPreset?: string; origin?: "subagent" };
 }
 
 /** The handle surface we consume (dsh-agent AgentHandle). */
@@ -414,12 +415,62 @@ export class WakeDriver {
   private async acquireForResume(sessionId: string): Promise<{ agent: Agent; handle: AgentHandleLike | null; presence: UserPresence }> {
     const live = this.deps.agents.get(sessionId);
     if (live !== undefined) return { agent: live, handle: null, presence: "live" };
-    const handle = await this.deps.agents.resume({
-      resumeSessionId: sessionId,
-      agentOptions: this.agentOptions(),
-      setup: (agentCtx, agent) => this.composeAgent(agentCtx, agent)
+    try {
+      const handle = await this.deps.agents.resume({
+        resumeSessionId: sessionId,
+        agentOptions: this.agentOptions(),
+        setup: (agentCtx, agent) => this.composeAgent(agentCtx, agent)
+      });
+      return { agent: handle.agent, handle, presence: "cold" };
+    } catch (error) {
+      const resumed = this.deps.agents.get(sessionId);
+      if (resumed !== undefined) return { agent: resumed, handle: null, presence: "live" };
+      throw error;
+    }
+  }
+
+  /** Give a script its own PTC owner without appending tool events to the target conversation. */
+  private async createScriptWorker(sessionId: string): Promise<AgentHandleLike> {
+    const parent = await this.parentLog(sessionId);
+    if (parent === undefined) throw new Error("The target session could not be read for independent script execution.");
+    const workerId = "session-" + randomUUID();
+    const handle = await this.deps.agents.create({
+      sessionId: workerId,
+      meta: { parentSession: sessionId, origin: "subagent",
+        ...(parent.cwd === undefined ? {} : { cwd: parent.cwd }),
+        ...(parent.presetId === undefined ? {} : { agentPreset: parent.presetId }) },
+      setup: async (agentCtx, worker) => {
+        agentCtx.on("session/event", (source, event) => {
+          if (source.id === sessionId && event.type === "sandbox/mode") worker.session.append(event.type, event.data);
+        }, { global: true });
+        const live = this.deps.agents.get(sessionId);
+        const events = live ? sessionLogOf(live.session) as readonly SessionEvent[] : parent.events;
+        for (const type of ["sandbox/mode", "working-directory/change"] as const) {
+          const event = events.findLast((entry) => entry.type === type);
+          if (event) worker.session.append(event.type, event.data);
+        }
+        await this.composeAgent(agentCtx, worker);
+        const tools = agentCtx.get("tools") as ToolsService | undefined;
+        tools?.guard((execution) => {
+          if (execution.name === "run_code") return;
+          const live = this.deps.agents.get(sessionId);
+          if (!live) return;
+          if (!tools.executable(execution.name, live)) return "The target session does not permit this tool.";
+          return tools.checkGuards({ ...execution, agent: live });
+        });
+      },
     });
-    return { agent: handle.agent, handle, presence: "cold" };
+    this.bookkeepCreatedSession(workerId, "new");
+    return handle;
+  }
+
+  private earlierWaiter(alarm: Alarm, sessionId: string): Alarm | undefined {
+    let earliest: Alarm | undefined;
+    for (const other of this.deps.store?.listAlarms() ?? []) {
+      if (other.id === alarm.id || other.status !== "scheduled" || other.waitingFor !== sessionId) continue;
+      if (compareAlarmDue(other, alarm) < 0 && (!earliest || compareAlarmDue(other, earliest) < 0)) earliest = other;
+    }
+    return earliest;
   }
 
   /**
@@ -566,6 +617,24 @@ export class WakeDriver {
     let actualSessionId = "";
     // The session currently holding the inflight guard ("" = none yet).
     let guardSessionId = "";
+    const resume = async (sessionId: string): Promise<WakeFireResult> => {
+      actualSessionId = sessionId;
+      if (runsScriptIndependently(alarm)) {
+        ownedHandle = await this.createScriptWorker(sessionId);
+        return this.drive(alarm, ownedHandle.agent, sessionId, "cold");
+      }
+      const earlier = this.earlierWaiter(alarm, sessionId);
+      if (earlier) return { outcome: "busy", sessionId, retryAtMs: instantEpoch(earlier.nextDueAt) };
+      if (this.inflightBySession.has(sessionId)) return { outcome: "busy", sessionId };
+      const idle = this.idleGate(alarm, sessionId);
+      if (idle !== null) return idle;
+      this.inflightBySession.add(sessionId);
+      guardSessionId = sessionId;
+      const acquired = await this.acquireForResume(sessionId);
+      ownedHandle = acquired.handle;
+      const result = await this.drive(alarm, acquired.agent, sessionId, acquired.presence);
+      return result.outcome === "busy" ? { ...result, sessionId } : result;
+    };
     try {
       // Legacy v2 "workspace" targets fold into the v3 resume+workspace
       // spelling here, so every downstream arm sees exactly one dialect.
@@ -652,17 +721,7 @@ export class WakeDriver {
           if (sessionId === undefined || sessionId === "") {
             return { outcome: "failed", error: "resume target has no session id (corrupt alarm record); cancel or edit this alarm" };
           }
-          if (this.inflightBySession.has(sessionId)) return { outcome: "busy" };
-          const idle = this.idleGate(alarm, sessionId);
-          if (idle !== null) return idle;
-          this.inflightBySession.add(sessionId);
-          guardSessionId = sessionId;
-          actualSessionId = sessionId;
-          const acquired = await this.acquireForResume(sessionId);
-          agent = acquired.agent;
-          ownedHandle = acquired.handle;
-          presence = acquired.presence;
-          return await this.drive(alarm, agent, actualSessionId, presence);
+          return await resume(sessionId);
         }
         if (source === "workspace") {
           const workspaceId = target.workspaceId;
@@ -686,19 +745,7 @@ export class WakeDriver {
             this.deps.log("warn", "wake failed for alarm " + alarm.id + ": " + destination.error);
             return { outcome: "failed", error: destination.error };
           }
-          if (destination.kind === "session") {
-            if (this.inflightBySession.has(destination.sessionId)) return { outcome: "busy" };
-            const idle = this.idleGate(alarm, destination.sessionId);
-            if (idle !== null) return idle;
-            this.inflightBySession.add(destination.sessionId);
-            guardSessionId = destination.sessionId;
-            actualSessionId = destination.sessionId;
-            const acquired = await this.acquireForResume(destination.sessionId);
-            agent = acquired.agent;
-            ownedHandle = acquired.handle;
-            presence = acquired.presence;
-            return await this.drive(alarm, agent, actualSessionId, presence);
-          }
+          if (destination.kind === "session") return await resume(destination.sessionId);
           // Nothing eligible (only archived/subagent/plugin-created sessions,
           // or an empty workspace): skip the fire. Creating here would defeat
           // the bookkeeping — every fire would mint a fresh top-ranked
@@ -731,19 +778,7 @@ export class WakeDriver {
           this.deps.log("warn", "wake failed for alarm " + alarm.id + ": " + destination.error);
           return { outcome: "failed", error: destination.error };
         }
-        if (destination.kind === "session") {
-          if (this.inflightBySession.has(destination.sessionId)) return { outcome: "busy" };
-          const idle = this.idleGate(alarm, destination.sessionId);
-          if (idle !== null) return idle;
-          this.inflightBySession.add(destination.sessionId);
-          guardSessionId = destination.sessionId;
-          actualSessionId = destination.sessionId;
-          const acquired = await this.acquireForResume(destination.sessionId);
-          agent = acquired.agent;
-          ownedHandle = acquired.handle;
-          presence = acquired.presence;
-          return await this.drive(alarm, agent, actualSessionId, presence);
-        }
+        if (destination.kind === "session") return await resume(destination.sessionId);
         // No session runs the preset (user sessions only — plugin-created
         // products are never eligible): skip the fire. Same reasoning as the
         // workspace arm: creating here would mint a fresh preset-stamped

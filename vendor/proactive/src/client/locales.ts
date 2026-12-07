@@ -43,6 +43,10 @@ export interface ProactivePanelCopy {
   targetProject: string;
   savedScript: string;
   scriptPresetHint: string;
+  runWhileBusy: string;
+  importantTask: string;
+  importantTaskHint: string;
+  waitingForIdle: string;
   promptPlaceholder: string;
   state: string;
   nextDue: string;
@@ -189,6 +193,10 @@ export const zh: ProactivePanelCopy = {
   targetProject: "目标会话的项目",
   savedScript: "已保存的 PTC 脚本",
   scriptPresetHint: "目标会话的预设需要启用 PTCWork 执行器。",
+  runWhileBusy: "目标会话忙时也运行",
+  importantTask: "重要任务",
+  importantTaskHint: "目标会话忙时持续等待，同一会话按原定触发时间执行。",
+  waitingForIdle: "等待目标会话空闲",
   promptPlaceholder: "例如：确认今天的待办进度",
   state: "状态",
   nextDue: "下次触发",
@@ -329,6 +337,10 @@ export const en: ProactivePanelCopy = {
   targetProject: "Target conversation’s project",
   savedScript: "Saved PTC script",
   scriptPresetHint: "The target conversation’s preset must use the PTCWork executor.",
+  runWhileBusy: "Run even while the target conversation is busy",
+  importantTask: "Important task",
+  importantTaskHint: "Keep waiting while the target is busy. Waiting tasks for the same conversation run in scheduled order.",
+  waitingForIdle: "Waiting for the target to be idle",
   promptPlaceholder: "e.g. check on today's todo progress",
   state: "State",
   nextDue: "Next due",

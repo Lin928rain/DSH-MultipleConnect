@@ -54,6 +54,7 @@ export const MAX_SCHEDULE_FILE_LENGTH = 512;
 export interface CreateSpec {
   prompt: string;
   execution?: AlarmExecution;
+  important: boolean;
   kind: "at" | "after" | "every" | "cron" | "file";
   at?: unknown;
   afterSeconds?: number;
@@ -88,7 +89,8 @@ export function validateCreateArgs(args: Record<string, unknown>, defaultTargetS
     "prompt", "at", "after_seconds", "every_seconds", "cron", "schedule_file",
     "time_zone", "respect_quiet_hours", "target_mode", "target_source",
     "target_session_id", "target_workspace_id", "target_preset_id",
-    "target_provider", "target_model", "compaction", "min_idle_seconds", "execution_mode", "ptc_script", "ptc_project"
+    "target_provider", "target_model", "compaction", "min_idle_seconds", "execution_mode", "ptc_script", "ptc_project",
+    "run_while_busy", "important"
   ]);
   for (const key of Object.keys(args)) {
     if (!allowed.has(key)) return { code: "invalid_trigger", message: "Unknown alarm argument: " + key };
@@ -98,6 +100,14 @@ export function validateCreateArgs(args: Record<string, unknown>, defaultTargetS
   const executionMode = args["execution_mode"] ?? "agent";
   const script = args["ptc_script"];
   const project = args["ptc_project"];
+  const runWhileBusy = args["run_while_busy"];
+  const important = args["important"] === undefined ? false : args["important"];
+  if (typeof important !== "boolean" || (runWhileBusy !== undefined && typeof runWhileBusy !== "boolean")) {
+    return { code: "invalid_trigger", message: "important and run_while_busy must be boolean." };
+  }
+  if (runWhileBusy && executionMode !== "script") {
+    return { code: "invalid_trigger", message: "run_while_busy requires execution_mode script." };
+  }
   let execution: AlarmExecution | undefined;
   if (executionMode === "script" || executionMode === "script_then_agent") {
     if (typeof script !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(script)) {
@@ -106,7 +116,8 @@ export function validateCreateArgs(args: Record<string, unknown>, defaultTargetS
     if (project !== undefined && (typeof project !== "string" || !/^[a-f0-9]{64}$/.test(project))) {
       return { code: "invalid_trigger", message: "ptc_project must be a PTCWork project ID." };
     }
-    execution = { mode: executionMode, name: script, ...(typeof project === "string" ? { project } : {}) };
+    execution = { mode: executionMode, name: script, ...(typeof project === "string" ? { project } : {}),
+      ...(runWhileBusy ? { runWhileBusy: true } : {}) };
   } else if (executionMode !== "agent" || script !== undefined || project !== undefined) {
     return { code: "invalid_trigger", message: "Use execution_mode agent, script, or script_then_agent. Only script modes accept ptc_script and ptc_project." };
   }
@@ -274,6 +285,11 @@ export function validateCreateArgs(args: Record<string, unknown>, defaultTargetS
       return inputError(error);
     }
   }
+  const common = {
+    prompt, execution, important, respectQuietHours, compaction, target,
+    ...(minIdleSeconds !== undefined && minIdleSeconds > 0 ? { minIdleSeconds } : {}),
+    ...(timeZone !== undefined ? { timeZone } : {})
+  };
   if (args["schedule_file"] !== undefined) {
     const raw = args["schedule_file"];
     if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_SCHEDULE_FILE_LENGTH) {
@@ -285,7 +301,7 @@ export function validateCreateArgs(args: Record<string, unknown>, defaultTargetS
     if (/[*?]/.test(raw)) {
       return { code: "invalid_trigger", message: "schedule_file accepts exactly ONE literal file path — glob patterns (* and ?) are not supported; create one alarm per file." };
     }
-    return { prompt, execution, kind: "file", scheduleFile: raw, respectQuietHours, compaction, target, ...(minIdleSeconds !== undefined && minIdleSeconds > 0 ? { minIdleSeconds } : {}), ...(timeZone !== undefined ? { timeZone } : {}) };
+    return { ...common, kind: "file", scheduleFile: raw };
   }
   if (args["after_seconds"] !== undefined) {
     const value = args["after_seconds"];
@@ -295,7 +311,7 @@ export function validateCreateArgs(args: Record<string, unknown>, defaultTargetS
     if (value > MAX_DELAY_SECONDS) {
       return { code: "invalid_trigger", message: "after_seconds must not exceed " + MAX_DELAY_SECONDS + "." };
     }
-    return { prompt, execution, kind: "after", afterSeconds: value, respectQuietHours, compaction, target, ...(minIdleSeconds !== undefined && minIdleSeconds > 0 ? { minIdleSeconds } : {}), ...(timeZone !== undefined ? { timeZone } : {}) };
+    return { ...common, kind: "after", afterSeconds: value };
   }
   if (args["every_seconds"] !== undefined) {
     const value = args["every_seconds"];
@@ -310,7 +326,7 @@ export function validateCreateArgs(args: Record<string, unknown>, defaultTargetS
     } catch (error) {
       return inputError(error);
     }
-    return { prompt, execution, kind: "every", everySeconds: value, respectQuietHours, compaction, target, ...(minIdleSeconds !== undefined && minIdleSeconds > 0 ? { minIdleSeconds } : {}), ...(timeZone !== undefined ? { timeZone } : {}) };
+    return { ...common, kind: "every", everySeconds: value };
   }
   if (args["cron"] !== undefined) {
     if (typeof args["cron"] !== "string") return { code: "invalid_trigger", message: "cron must be a five-field expression string." };
@@ -330,9 +346,9 @@ export function validateCreateArgs(args: Record<string, unknown>, defaultTargetS
     } catch (error) {
       return inputError(error);
     }
-    return { prompt, execution, kind: "cron", cron: args["cron"], respectQuietHours, compaction, target, ...(minIdleSeconds !== undefined && minIdleSeconds > 0 ? { minIdleSeconds } : {}), ...(timeZone !== undefined ? { timeZone } : {}) };
+    return { ...common, kind: "cron", cron: args["cron"] };
   }
-  return { prompt, execution, kind: "at", at: args["at"], respectQuietHours, compaction, target, ...(minIdleSeconds !== undefined && minIdleSeconds > 0 ? { minIdleSeconds } : {}), ...(timeZone !== undefined ? { timeZone } : {}) };
+  return { ...common, kind: "at", at: args["at"] };
 }
 
 /**
@@ -402,6 +418,7 @@ export function buildAlarm(ownerSessionId: string, spec: CreateSpec, nowStart: n
       trigger,
       prompt: spec.prompt,
       ...(spec.execution === undefined ? {} : { execution: spec.execution }),
+      ...(spec.important ? { important: true } : {}),
       respectQuietHours: spec.respectQuietHours,
       compaction: spec.compaction,
       ...(spec.minIdleSeconds !== undefined && spec.minIdleSeconds > 0 ? { minIdleSeconds: spec.minIdleSeconds } : {}),

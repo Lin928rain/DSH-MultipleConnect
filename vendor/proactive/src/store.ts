@@ -104,7 +104,13 @@ function alarmIsValid(value: unknown): value is Alarm {
   const execution = value["execution"];
   if (execution !== undefined && (!isRecord(execution) || !["script", "script_then_agent"].includes(String(execution["mode"]))
     || typeof execution["name"] !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(execution["name"])
+    || (execution["runWhileBusy"] !== undefined && (typeof execution["runWhileBusy"] !== "boolean"
+      || (execution["runWhileBusy"] && execution["mode"] !== "script")))
     || (execution["project"] !== undefined && (typeof execution["project"] !== "string" || !/^[a-f0-9]{64}$/.test(execution["project"]))))) return false;
+  if (value["important"] !== undefined && typeof value["important"] !== "boolean") return false;
+  const originalDueAt = value["originalDueAt"];
+  if (originalDueAt !== undefined && (typeof originalDueAt !== "string" || !Number.isFinite(Date.parse(originalDueAt)))) return false;
+  if (value["waitingFor"] !== undefined && (typeof value["waitingFor"] !== "string" || originalDueAt === undefined)) return false;
   const checkpoint = value["ptcCheckpoint"];
   if (checkpoint !== undefined && (execution === undefined || !isRecord(checkpoint)
     || typeof checkpoint["sessionId"] !== "string" || typeof checkpoint["revision"] !== "string"

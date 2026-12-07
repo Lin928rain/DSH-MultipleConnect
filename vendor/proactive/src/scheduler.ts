@@ -1,7 +1,8 @@
 /**
  * Host-level alarm scheduler for dsh-proactive.
  *
- * One serialized drive loop owns all firing decisions:
+ * Two serialized drive loops share the scheduling rules. Independent PTC
+ * scripts can run while the other loop is waiting for an Agent turn.
  *   - due detection (nextDueAt <= now), boot overdue policy, quiet-hours
  *     gating (respect=true occurrences inside the window are DROPPED: once
  *     alarms complete, repeating alarms fast-forward to the first anchor
@@ -25,7 +26,7 @@
 
 import type { Alarm, RunDecision } from "./domain.js";
 import type { ProactiveConfig } from "./config.js";
-import { firesAlarm, instantEpoch, isRecord, nextDriftingOccurrence } from "./domain.js";
+import { compareAlarmDue, firesAlarm, instantEpoch, isRecord, nextDriftingOccurrence, runsScriptIndependently } from "./domain.js";
 import { nextCronOccurrence } from "./cron.js";
 import { isInQuietHours } from "./config.js";
 import type { ProactiveStore } from "./store.js";
@@ -48,22 +49,28 @@ export interface SchedulerDeps {
    * "skipped" = no eligible destination (nothing was woken): the reason rides along for the run record.
    * "failed" carries the driver's error text so the run record states WHY the wake failed (observability: the cordis warn log is not persisted anywhere).
    */
-  runWake: (alarm: Alarm) => Promise<{ outcome: WakeOutcome; sessionId?: string; skipReason?: string; deferUntilMs?: number; error?: string; retry?: false; analysis?: { decision: RunDecision; budgetDelta: number; note?: string; reasoningSummary?: string; replySummary?: string; noReplyReason?: string } }>;
+  runWake: (alarm: Alarm) => Promise<{ outcome: WakeOutcome; sessionId?: string; skipReason?: string; deferUntilMs?: number; retryAtMs?: number; error?: string; retry?: false; analysis?: { decision: RunDecision; budgetDelta: number; note?: string; reasoningSummary?: string; replySummary?: string; noReplyReason?: string } }>;
   now?: () => number;
   /** Uniform(0,1) source for jittered repeats; defaults to Math.random. */
   random?: () => number;
   log: (level: "info" | "warn" | "error", message: string) => void;
 }
 
+interface AlarmLane {
+  independent: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+  driving?: boolean;
+  bootHandled?: boolean;
+}
+
 export class ProactiveScheduler {
   private readonly deps: SchedulerDeps;
   private readonly config: ProactiveConfig;
-  private timer: ReturnType<typeof setTimeout> | null = null;
-  private driveChain: Promise<void> = Promise.resolve();
-  private driveRequested = false;
+  private readonly lanes: AlarmLane[] = [{ independent: false }, { independent: true }];
   private stopped = false;
   private retries = new Map<string, number>();
   private recentFires: number[] = [];
+  private activeFires = 0;
 
   constructor(deps: SchedulerDeps) {
     this.deps = deps;
@@ -78,26 +85,45 @@ export class ProactiveScheduler {
 
   stop(): void {
     this.stopped = true;
-    if (this.timer !== null) {
-      clearTimeout(this.timer);
-      this.timer = null;
+    for (const lane of this.lanes) {
+      clearTimeout(lane.timer);
+      lane.timer = undefined;
     }
   }
 
-  /** Coalesced tick: at most one drive per macrotask. */
   requestDrive(): void {
-    if (this.stopped || this.driveRequested) return;
-    this.driveRequested = true;
-    this.driveChain = this.driveChain
-      .then(() => this.drive().catch((error) => {
-        // A drive pass must never take the chain down (unhandled rejection):
-        // a transient store failure is logged and the next pass re-runs.
+    for (const lane of this.lanes) this.requestLane(lane);
+  }
+
+  private requestLane(lane: AlarmLane): void {
+    if (this.stopped || lane.driving) return;
+    clearTimeout(lane.timer);
+    lane.driving = true;
+    void Promise.resolve().then(() => this.drive(lane))
+      .catch((error) => {
         const message = error instanceof Error ? error.message : String(error);
         this.deps.log("error", "drive pass failed: " + message);
-      }))
+      })
       .finally(() => {
-        this.driveRequested = false;
+        lane.driving = false;
+        this.arm(lane);
       });
+  }
+
+  /** Wake the queue promptly on a host idle event; the retry timer also covers silent maintenance. */
+  recheckWaiting(sessionId: string): void {
+    if (this.stopped) return;
+    const now = this.now();
+    const stamp = new Date(now).toISOString();
+    let changed = false;
+    for (const alarm of this.deps.store.listAlarms()) {
+      if (alarm.status !== "scheduled" || alarm.waitingFor !== sessionId || instantEpoch(alarm.nextDueAt) <= now) continue;
+      this.deps.store.replaceAlarm({ ...alarm, nextDueAt: stamp, updatedAt: stamp });
+      changed = true;
+    }
+    if (!changed) return;
+    void this.deps.store.persist().catch(() => undefined);
+    this.requestDrive();
   }
 
   private now(): number {
@@ -109,44 +135,46 @@ export class ProactiveScheduler {
     const nowIso = new Date(this.now()).toISOString();
     for (const alarm of this.deps.store.listAlarms()) {
       if (alarm.status !== "in-flight") continue;
-      const recovered: Alarm = { ...alarm, status: "scheduled", nextDueAt: nowIso, updatedAt: nowIso };
+      const recovered: Alarm = { ...alarm, status: "scheduled", originalDueAt: alarm.originalDueAt ?? alarm.nextDueAt,
+        nextDueAt: nowIso, updatedAt: nowIso };
       this.deps.store.replaceAlarm(recovered);
       this.deps.log("info", "recovered in-flight alarm " + alarm.id);
     }
     void this.deps.store.persist().catch(() => undefined);
   }
 
-  private dueAlarms(now: number): Alarm[] {
+  private dueAlarms(now: number, lane: AlarmLane): Alarm[] {
     return this.deps.store
       .listAlarms()
       // "file" alarms are subscription handles: they never fire, and their
       // nextDueAt is a derived display value (the earliest child wake).
-      .filter((alarm) => alarm.status === "scheduled" && firesAlarm(alarm.type) && instantEpoch(alarm.nextDueAt) <= now)
-      .sort((left, right) => instantEpoch(left.nextDueAt) - instantEpoch(right.nextDueAt));
+      .filter((alarm) => alarm.status === "scheduled" && firesAlarm(alarm.type)
+        && runsScriptIndependently(alarm) === lane.independent && instantEpoch(alarm.nextDueAt) <= now)
+      .sort(compareAlarmDue);
   }
 
   private hourlyCapHit(now: number): boolean {
     const windowStart = now - 3600_000;
     this.recentFires = this.recentFires.filter((t) => t > windowStart);
-    return this.recentFires.length >= this.config.maxWakeupsPerHour;
+    return this.recentFires.length + this.activeFires >= this.config.maxWakeupsPerHour;
   }
 
-  private async drive(): Promise<void> {
+  private async drive(lane: AlarmLane): Promise<void> {
     if (this.stopped) return;
     const now = this.now();
-    let due = this.dueAlarms(now);
+    let due = this.dueAlarms(now, lane);
 
     // Boot overdue policy applies only to alarms that were already past due
     // when the first pass ran; distinguish by a scheduler-lifetime flag.
-    if (!this.bootHandled) {
-      this.bootHandled = true;
+    if (!lane.bootHandled) {
+      lane.bootHandled = true;
       if (this.config.bootOverduePolicy !== "fire") {
-        for (const alarm of due.filter((entry) => entry.ptcCheckpoint === undefined)) {
+        for (const alarm of due.filter((entry) => entry.ptcCheckpoint === undefined && !(entry.important && entry.waitingFor))) {
           const outcome = await this.applyBootOverdue(alarm, now);
           if (outcome === "retry") this.deferRetry(alarm, BUSY_RETRY_MS);
         }
         // The policy pass may have advanced or cancelled alarms: re-derive.
-        due = this.dueAlarms(this.now());
+        due = this.dueAlarms(this.now(), lane);
       }
     }
 
@@ -154,7 +182,8 @@ export class ProactiveScheduler {
       if (this.stopped) break;
       // Freshness check: skip entries a previous pass already moved.
       const current = this.deps.store.getAlarm(alarm.id);
-      if (current === undefined || current.status !== "scheduled") continue;
+      if (current === undefined || current.status !== "scheduled" || runsScriptIndependently(current) !== lane.independent
+        || instantEpoch(current.nextDueAt) > this.now()) continue;
       try {
         const result = await this.fireOne(current, this.now());
         if (result === "retry") this.deferRetry(current, BUSY_RETRY_MS);
@@ -168,12 +197,7 @@ export class ProactiveScheduler {
         this.terminate(current, "failed", "exception in drive");
       }
     }
-
-    if (this.stopped) return;
-    this.arm();
   }
-
-  private bootHandled = false;
 
   private async applyBootOverdue(alarm: Alarm, now: number): Promise<FireResult> {
     const policy = this.config.bootOverduePolicy;
@@ -192,15 +216,16 @@ export class ProactiveScheduler {
 
   /** Gate + run one due alarm; returns the transition the loop should apply. */
   private async fireOne(alarm: Alarm, now: number): Promise<FireResult> {
+    const retryingImportant = alarm.important && alarm.waitingFor !== undefined;
     const quiet = isInQuietHours(now, this.config);
-    if (!alarm.ptcCheckpoint && quiet && alarm.respectQuietHours) {
+    if (!alarm.ptcCheckpoint && !retryingImportant && quiet && alarm.respectQuietHours) {
       return await this.skipPastQuiet(alarm, now);
     }
     if (this.hourlyCapHit(now)) {
       this.deflect(alarm, QUIET_DEFER_MS);
       return "skipped";
     }
-    if (!alarm.ptcCheckpoint && alarm.respectQuietHours) {
+    if (!alarm.ptcCheckpoint && !retryingImportant && alarm.respectQuietHours) {
       const used = this.deps.store.budgetFor(new Date(now).toISOString().slice(0, 10));
       if (used >= this.config.maxDeliveriesPerDay) {
         await this.recordSkip(alarm, "daily budget exhausted (" + used + "/" + this.config.maxDeliveriesPerDay + ")");
@@ -212,23 +237,32 @@ export class ProactiveScheduler {
     // runs. A restart then finds the alarm in-flight and recovers it as due
     // instead of leaving it scheduled-and-due (which would fire it again).
     const inflight: Alarm = { ...alarm, status: "in-flight", updatedAt: new Date(this.now()).toISOString() };
-    this.deps.store.replaceAlarm(inflight);
-    if (alarm.execution) await this.deps.store.persist();
-    else await this.deps.store.persist().catch(() => undefined);
-    const start = this.now();
-    const result = await this.deps.runWake(alarm);
-    const elapsed = this.now() - start;
-    if (elapsed >= 1000) this.deps.log("info", "wake " + alarm.id + " took " + elapsed + "ms");
+    this.activeFires++;
+    let result: Awaited<ReturnType<SchedulerDeps["runWake"]>>;
+    try {
+      this.deps.store.replaceAlarm(inflight);
+      if (alarm.execution) await this.deps.store.persist();
+      else await this.deps.store.persist().catch(() => undefined);
+      const start = this.now();
+      result = await this.deps.runWake(alarm);
+      const elapsed = this.now() - start;
+      if (elapsed >= 1000) this.deps.log("info", "wake " + alarm.id + " took " + elapsed + "ms");
+    } finally {
+      this.activeFires--;
+    }
 
     if (result.outcome === "busy") {
-      this.bumpRetry(alarm);
-      if (this.retries.get(alarm.id)! >= this.config.maxRetriesPerFire) {
+      if (!alarm.important) this.bumpRetry(alarm);
+      if (!alarm.important && this.retries.get(alarm.id)! >= this.config.maxRetriesPerFire) {
         await this.recordSkip(alarm, "busy after " + this.config.maxRetriesPerFire + " retries");
         this.advancePast(alarm, now, "skipped");
         this.retries.delete(alarm.id);
         return "skipped";
       }
-      return "retry";
+      const deferUntil = result.retryAtMs ?? this.now() + BUSY_RETRY_MS;
+      const saved = this.reschedule(alarm, deferUntil, result.sessionId ?? alarm.waitingFor ?? alarm.id);
+      if (alarm.important) await saved;
+      return "deferred";
     }
     if (result.outcome === "defer") {
       this.deferWakeTo(alarm, result.deferUntilMs ?? this.now() + 1000);
@@ -315,7 +349,7 @@ export class ProactiveScheduler {
   }
 
   private advance(alarm: Alarm, now: number): Alarm {
-    const { ptcCheckpoint: _checkpoint, ...occurrence } = alarm;
+    const { ptcCheckpoint: _checkpoint, originalDueAt: _due, waitingFor: _waiting, ...occurrence } = alarm;
     alarm = occurrence;
     const stamp = new Date(now).toISOString();
     if (alarm.type === "once") {
@@ -339,7 +373,7 @@ export class ProactiveScheduler {
         return { ...alarm, status: "failed", lastRunAt: stamp, runCount: alarm.runCount + 1, updatedAt: stamp };
       }
       try {
-        const base = nextCronOccurrence(trigger["expr"], alarm.timeZone, now);
+        const base = nextCronOccurrence(trigger["expr"], alarm.timeZone, alarm.important ? Math.max(now, this.now()) : now);
         nextDueEpoch = base;
       } catch (error) {
         return { ...alarm, status: "failed", lastRunAt: stamp, runCount: alarm.runCount + 1, updatedAt: stamp };
@@ -357,7 +391,7 @@ export class ProactiveScheduler {
   }
 
   private terminate(alarm: Alarm, status: "completed" | "cancelled" | "failed", note: string): void {
-    const { ptcCheckpoint: _checkpoint, ...occurrence } = alarm;
+    const { ptcCheckpoint: _checkpoint, originalDueAt: _due, waitingFor: _waiting, ...occurrence } = alarm;
     const updated: Alarm = { ...occurrence, status, updatedAt: new Date().toISOString() };
     this.deps.store.replaceAlarm(updated);
     void this.deps.store.persist().catch(() => undefined);
@@ -366,13 +400,7 @@ export class ProactiveScheduler {
 
   /** Rewind one alarm to now + delay without recording; only used by quiet/cap defers. */
   private deflect(alarm: Alarm, delayMs: number): void {
-    const updated: Alarm = {
-      ...alarm,
-      nextDueAt: new Date(this.now() + delayMs).toISOString(),
-      updatedAt: new Date().toISOString()
-    };
-    this.deps.store.replaceAlarm(updated);
-    void this.deps.store.persist().catch(() => undefined);
+    this.reschedule(alarm, this.now() + delayMs, alarm.waitingFor);
   }
 
   /**
@@ -399,10 +427,11 @@ export class ProactiveScheduler {
     await this.recordSkip(alarm, "quiet hours: skipped " + next.skipped + " occurrence" + (next.skipped === 1 ? "" : "s") + " inside the quiet window");
     const stamp = new Date(next.due).toISOString();
     const trigger = isRecord(alarm.trigger) && "anchor" in alarm.trigger ? { ...alarm.trigger, anchor: stamp } : alarm.trigger;
+    const { originalDueAt: _due, waitingFor: _waiting, ...occurrence } = alarm;
     // Consume the dropped occurrence like every other skip path does
     // (advancePast): runCount +1, lastRunAt = the dropped instant.
     this.deps.store.replaceAlarm({
-      ...alarm,
+      ...occurrence,
       trigger,
       status: "scheduled",
       nextDueAt: stamp,
@@ -457,41 +486,45 @@ export class ProactiveScheduler {
 
   /** Defer one due alarm to an absolute time without recording (min-idle gate). */
   private deferWakeTo(alarm: Alarm, atMs: number): void {
-    const at = Math.max(atMs, this.now() + 1000);
-    const iso = new Date(at).toISOString();
-    this.deps.store.replaceAlarm({ ...alarm, status: "scheduled", nextDueAt: iso, updatedAt: new Date(this.now()).toISOString() });
-    void this.deps.store.persist().catch(() => undefined);
-    this.deps.log("info", "wake " + alarm.id + " deferred to " + iso + " (destination not idle long enough)");
+    this.reschedule(alarm, atMs, alarm.waitingFor);
   }
 
   private deferRetry(alarm: Alarm, delayMs: number): void {
+    this.reschedule(alarm, this.now() + delayMs);
+  }
+
+  private reschedule(alarm: Alarm, atMs: number, waitingFor?: string): Promise<void> | undefined {
     const current = this.deps.store.getAlarm(alarm.id);
     if (!current || (current.status !== "scheduled" && current.status !== "in-flight")) return;
-    const updated: Alarm = { ...current, status: "scheduled", nextDueAt: new Date(this.now() + delayMs).toISOString(), updatedAt: new Date().toISOString() };
+    const now = this.now();
+    const { waitingFor: _waiting, ...occurrence } = current;
+    const updated: Alarm = { ...occurrence, status: "scheduled", originalDueAt: current.originalDueAt ?? current.nextDueAt,
+      nextDueAt: new Date(Math.max(atMs, now + 1000)).toISOString(), updatedAt: new Date(now).toISOString(),
+      ...(waitingFor === undefined ? {} : { waitingFor }) };
     this.deps.store.replaceAlarm(updated);
-    void this.deps.store.persist().catch(() => undefined);
+    return this.deps.store.persist().catch((error) => {
+      this.deps.log("warn", "could not persist rescheduled alarm " + alarm.id + ": " + String(error));
+    });
   }
 
   /** Arm a single timer at the nearest due alarm (or explicit deferral). */
-  private arm(): void {
-    if (this.timer !== null) {
-      clearTimeout(this.timer);
-      this.timer = null;
-    }
+  private arm(lane: AlarmLane): void {
+    clearTimeout(lane.timer);
+    lane.timer = undefined;
     if (this.stopped) return;
     const now = this.now();
     let next = Infinity;
     for (const alarm of this.deps.store.listAlarms()) {
-      if (alarm.status !== "scheduled" || !firesAlarm(alarm.type)) continue;
+      if (alarm.status !== "scheduled" || !firesAlarm(alarm.type) || runsScriptIndependently(alarm) !== lane.independent) continue;
       const due = instantEpoch(alarm.nextDueAt);
-      if (due > now && due < next) next = due;
+      if (due < next) next = due;
     }
     if (!Number.isFinite(next)) return;
     const delay = Math.max(0, Math.min(MAX_TIMEOUT_MS, next - now));
-    this.timer = setTimeout(() => {
-      this.timer = null;
-      this.requestDrive();
+    lane.timer = setTimeout(() => {
+      lane.timer = undefined;
+      this.requestLane(lane);
     }, delay);
-    this.timer.unref?.();
+    lane.timer.unref?.();
   }
 }

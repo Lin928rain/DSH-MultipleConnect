@@ -113,8 +113,11 @@ const ALARM_VIEW_SCHEMA: ValueSchemaSpec = {
     execution: { type: "object", additionalProperties: false, properties: {
       mode: { type: "string", required: true, enum: ["script", "script_then_agent"] },
       name: { type: "string", required: true },
-      project: { type: "string" }
+      project: { type: "string" },
+      runWhileBusy: { type: "boolean" }
     } },
+    important: { type: "boolean" },
+    waitingSince: { type: "string" },
     nextDueAt: { type: "string", required: true },
     state: { type: "string", required: true, enum: ["scheduled", "overdue", "in-flight", "completed", "cancelled", "failed", "paused"] },
     deliveryMode: { type: "string", required: true, const: "host" },
@@ -210,6 +213,8 @@ const ALARM_SPEC_PARAMETERS: ParameterSchemaSpec = {
   execution_mode: { type: "string", enum: ["agent", "script", "script_then_agent"], description: "Default agent wakes the target. script runs a saved PTCWork script without a model turn. script_then_agent wakes the target after the script succeeds." },
   ptc_script: { type: "string", description: "Saved PTCWork script name. Required for either script mode. The target preset must use the PTCWork executor." },
   ptc_project: { type: "string", description: "Optional PTCWork source project ID. Defaults to the target session's project." },
+  run_while_busy: { type: "boolean", description: "For script-only alarms, run in an independent PTC environment while the target conversation is busy. Defaults to false." },
+  important: { type: "boolean", description: "Wait until the target Agent is idle without a busy-retry limit. Waiting alarms for the same target run by their original scheduled time. Defaults to false." },
   at: {
     oneOf: [
       { type: "string", description: "Strict RFC 3339 date-time with explicit zone, e.g. 2026-09-01T09:30:00+08:00." },

@@ -344,7 +344,9 @@ export class ProactivePanelService {
         // Resume: re-arm. Repeats/cron move to the next occurrence after the
         // pause; once alarms keep their original due instant (an expired one
         // fires at once).
-        if (current.type === "every" && "everySeconds" in current.trigger) {
+        if (current.waitingFor || current.ptcCheckpoint) {
+          next = stamp;
+        } else if (current.type === "every" && "everySeconds" in current.trigger) {
           const every = current.trigger.everySeconds as number;
           next = new Date(nextDriftingOccurrence(now, every, now, undefined)).toISOString();
         } else if (current.type === "cron" && "expr" in current.trigger) {

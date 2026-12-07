@@ -43,6 +43,8 @@ export interface AlarmRow {
   respectQuietHours: boolean;
   prompt: string;
   execution?: import("../domain.js").AlarmExecution;
+  important?: boolean;
+  waitingSince?: string;
   nextDueAt: string;
   createdAt: string;
   state: string;
@@ -300,6 +302,10 @@ export function AlarmTable({ alarms, runsByAlarm, showSession, busy, copy, onTog
                     {alarm.execution && <div className="dshp-cell-dim">
                       {alarm.execution.mode === "script" ? copy.scriptOnly : copy.scriptThenAgent} · {alarm.execution.name}
                     </div>}
+                    {alarm.important && <div className="dshp-cell-dim">{copy.importantTask}</div>}
+                    {alarm.waitingSince && <div className="dshp-cell-dim" title={fmtInstant(alarm.waitingSince, copy.dateTimeLocale)}>
+                      {copy.waitingForIdle}
+                    </div>}
                     <div className="dshp-cell-dim">
                       {stateLabel(copy, alarm.state)}
                       {alarm.respectQuietHours ? <span className="dshp-pill dshp-pill-plain" style={{ marginLeft: 6 }}>{copy.quietLabel}</span> : null}
@@ -515,6 +521,7 @@ export function CreateForm({ form, setForm, showForm, setShowForm, busy, copy, o
   const presetSelected = (form.targetPresetId ?? "").trim();
   const presetSourced = sessionTargeted && source === "preset";
   const execution = form.executionMode ?? "agent";
+  const independent = execution === "script" && form.runWhileBusy === true;
   const project = ptcProjects?.find(({ id }) => id === form.ptcProject);
   const scriptChoices = project?.scripts ?? [];
   const canSubmit =
@@ -567,7 +574,18 @@ export function CreateForm({ form, setForm, showForm, setShowForm, busy, copy, o
             </label>
           </div>
           <div className="dshp-cell-dim">{copy.scriptPresetHint}</div>
+          {execution === "script" && <label className="dshp-check">
+            <input type="checkbox" checked={independent} onChange={(event) => setForm({ ...form, runWhileBusy: event.target.checked })} />
+            {copy.runWhileBusy}
+          </label>}
         </>}
+        <div className="dshp-field">
+          <label className="dshp-check">
+            <input type="checkbox" checked={form.important === true} onChange={(event) => setForm({ ...form, important: event.target.checked })} />
+            {copy.importantTask}
+          </label>
+          <div className="dshp-cell-dim">{copy.importantTaskHint}</div>
+        </div>
         {execution !== "script" && <div className="dshp-field">
           <label className="dshp-field-label">{copy.prompt}</label>
           <input className="dshp-input dshp-grow" value={form.prompt ?? ""} maxLength={MAX_PROMPT_LENGTH} placeholder={copy.promptPlaceholder} onChange={(e) => setForm({ ...form, prompt: e.target.value })} />
@@ -644,7 +662,7 @@ export function CreateForm({ form, setForm, showForm, setShowForm, busy, copy, o
         </div>
         <div className="dshp-field">
           <label className="dshp-field-label">{copy.minIdleSeconds}</label>
-          <input className="dshp-input" type="number" min={0} max={86400} step={1} value={form.minIdleSeconds ?? 0}
+          <input className="dshp-input" type="number" min={0} max={86400} step={1} disabled={independent} value={independent ? 0 : form.minIdleSeconds ?? 0}
             placeholder={copy.minIdlePlaceholder}
             onChange={(e) => {
               const value = Number(e.target.value);
@@ -820,7 +838,9 @@ export function formFromAlarm(alarm: AlarmRow): PanelCreateForm {
   const presetId = alarm.targetPresetId !== undefined && alarm.targetPresetId !== "" ? alarm.targetPresetId : undefined;
   const next: PanelCreateForm = {
     prompt: alarm.prompt,
-    ...(alarm.execution ? { executionMode: alarm.execution.mode, ptcProject: alarm.execution.project, ptcScript: alarm.execution.name } : {}),
+    important: alarm.important,
+    ...(alarm.execution ? { executionMode: alarm.execution.mode, ptcProject: alarm.execution.project, ptcScript: alarm.execution.name,
+      runWhileBusy: alarm.execution.runWhileBusy } : {}),
     kind: alarm.type === "every" ? "every" : alarm.type === "cron" ? "cron" : alarm.type === "file" ? "file" : "once",
     ...(alarm.type === "file" ? { scheduleFile: alarm.scheduleFile ?? "" } : {}),
     respectQuietHours: alarm.respectQuietHours,

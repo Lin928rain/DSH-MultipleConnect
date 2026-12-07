@@ -40,6 +40,8 @@ export interface AlarmRowDto {
   respectQuietHours: boolean;
   prompt: string;
   execution?: import("../domain.js").AlarmExecution;
+  important?: boolean;
+  waitingSince?: string;
   nextDueAt: string;
   createdAt: string;
   state: string;

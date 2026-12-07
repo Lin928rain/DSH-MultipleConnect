@@ -123,8 +123,10 @@ function handleDefaults(handle: Alarm, entry: DeclaredEntry): Record<string, unk
     respect_quiet_hours: handle.respectQuietHours,
     compaction: handle.compaction ?? DEFAULT_COMPACTION,
     ...(minIdle !== undefined ? { min_idle_seconds: minIdle } : {}),
+    ...(handle.important ? { important: true } : {}),
     ...(handle.execution && !EXECUTION_KEYS.some((key) => entry.args[key] !== undefined) ? {
       execution_mode: handle.execution.mode, ptc_script: handle.execution.name,
+      ...(handle.execution.runWhileBusy ? { run_while_busy: true } : {}),
       ...(handle.execution.project === undefined ? {} : { ptc_project: handle.execution.project })
     } : {}),
     ...entry.args
