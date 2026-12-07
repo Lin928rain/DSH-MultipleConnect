@@ -163,6 +163,10 @@ test('stream refresh callbacks return the current snapshot', async () => {
     assert.equal(reply.stream.id, stream.streamId);
     assert.equal(reply.stream.finish, false);
     assert.equal(reply.stream.content, '部分内容');
+    server.appendStream(stream.streamId, '排队等待发送的文字', { replace: true });
+    assert.equal(server.discardPendingStreamText(stream.streamId), '部分内容');
+    assert.equal(server.streamSnapshot(stream.streamId).content, '部分内容');
+    assert.equal(server.streamSnapshot(stream.streamId).finish, false);
   } finally {
     await server.stop();
   }

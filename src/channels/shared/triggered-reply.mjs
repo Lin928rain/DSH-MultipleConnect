@@ -5,7 +5,8 @@ const CONTEXT_SOURCES = new Set([
   'working-directory', 'user-approval', 'ptc-mode', 'compact-checkpoint', 'cordis-host-runner',
   'plan-mode', 'session-reference', 'dsh-im', 'plugin:dsh-im',
 ]);
-const TRIGGER_SOURCES = new Set(['schedule', 'goal', 'webhook', 'continuum', 'subagent-settled', 'agent-message', 'team-message']);
+const TRIGGER_SOURCES = new Set(['goal', 'webhook', 'continuum', 'subagent-settled', 'agent-message', 'team-message']);
+export const PROACTIVE_WAKE_PREFIX = '[dsh-proactive wake ';
 const INTERACTIVE_SOURCES = new Set(['user', 'retry', 'user-question-reply', 'skill-invocation']);
 
 export function isProactiveSource(source) {
@@ -14,17 +15,18 @@ export function isProactiveSource(source) {
 }
 
 export function triggeredInput(event, isInboxNotification) {
-  const source = event.data?.source;
+  const source = event.data?.source ?? event.data?.message?.source;
+  const firstText = (event.data?.content ?? event.data?.message?.content)?.[0]?.text;
   const { kind, form } = source ?? {};
-  if (isProactiveSource(source)) return 'alarm';
+  if (isProactiveSource(source)) return firstText?.startsWith?.(PROACTIVE_WAKE_PREFIX) ? 'alarm' : 'context';
   if (INTERACTIVE_SOURCES.has(kind)) {
-    return kind === 'user' && isInboxNotification?.(source.rpcId) ? 'trigger' : 'interactive';
+    return kind === 'user' && isInboxNotification?.(source.rpcId) ? 'wake' : 'interactive';
   }
-  const firstText = event.data?.content?.[0]?.text;
   if (CONTEXT_SOURCES.has(kind) || CONTEXT_FORMS.has(form)
     || (kind === 'schedule' && typeof firstText === 'string' && firstText.startsWith('[SCHEDULE CHANGE]\n'))) {
     return 'context';
   }
+  if (kind === 'schedule') return 'wake';
   if (TRIGGER_SOURCES.has(kind) || (typeof kind === 'string' && (form === 'notice' || form === 'relay'))) {
     return 'trigger';
   }
@@ -42,8 +44,7 @@ export function extractTextBlocks(data) {
   return Array.isArray(content) ? extractTextBlocks({ blocks: content }) : [];
 }
 
-// Shared by the Host event listener and the alarm's durable history reader.
-// Only final text after the last tool call can leave the conversation.
+// Final-only delivery for other automatic triggers, such as goals and webhooks.
 export function createTriggeredReply(classifyInput) {
   let triggered = false;
   let blocked = false;

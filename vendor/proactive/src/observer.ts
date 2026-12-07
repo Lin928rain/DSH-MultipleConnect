@@ -16,7 +16,7 @@
 
 import { isRecord, type RunDecision } from "./domain.js";
 import { FRAMING_MARKER } from "./framing.js";
-import { createTriggeredReply, extractTextBlocks, isProactiveSource, triggeredInput } from "../../../src/channels/shared/triggered-reply.mjs";
+import { extractTextBlocks, isProactiveSource } from "../../../src/channels/shared/triggered-reply.mjs";
 
 /** The subset of a session event we inspect. */
 export interface MinimalEvent {
@@ -35,7 +35,6 @@ export interface WakeAnalysis {
   reasoningSummary?: string;
   /** Truncated visible-reply summary of the turn, for the run history. */
   replySummary?: string;
-  deliveryText?: string;
   /** The proactive_reclaim reason the model gave for staying silent, for the run history. */
   noReplyReason?: string;
   /**
@@ -131,7 +130,7 @@ export function isFramingNotice(event: MinimalEvent): boolean {
  * wake turn. Returns a stable decision with the budget delta applied.
  */
 export function analyzeWakeTurn(
-  events: readonly MinimalEvent[], startIndex: number, isInboxNotification?: (id: unknown) => boolean,
+  events: readonly MinimalEvent[], startIndex: number,
 ): WakeAnalysis {
   const slice = events.slice(startIndex);
   // Anchor on our framing notice when present: the wake turn is the turn that
@@ -158,22 +157,9 @@ export function analyzeWakeTurn(
   const textParts: string[] = [];
   const reasoningParts: string[] = [];
   const toolNames: string[] = [];
-  const reply = createTriggeredReply((event: MinimalEvent) => {
-    if (isFramingNotice(event)) return "trigger";
-    const origin = triggeredInput(event, isInboxNotification);
-    return origin === "trigger" || origin === "context" ? "context" : "interactive";
-  });
-  if (framingAt >= 0) {
-    // Input claimed before the alarm in this same turn can still own its reply.
-    const previousBoundary = slice.slice(0, framingAt).findLastIndex(
-      (event) => event.type === "turn/start" || event.type === "turn/end",
-    );
-    for (const event of slice.slice(previousBoundary + 1, framingAt)) reply.observe(event);
-  }
   let noReplyReason: string | undefined;
   let proactiveSilence = false;
   for (const event of turnSegment) {
-    reply.observe(event);
     if (event.type === "assistant/message") {
       const texts = extractTextBlocks(event.data);
       if (texts.length > 0) {
@@ -194,7 +180,6 @@ export function analyzeWakeTurn(
   }
   const turnEnded = turnEndIndex >= 0;
   const errorEnd = turnEnded && isErrorEnd(effective[turnEndIndex]?.data);
-  const deliveryText = reply.text(effective[turnEndIndex]?.data["reason"]);
 
   let decision: RunDecision;
   let note: string | undefined;
@@ -225,7 +210,6 @@ export function analyzeWakeTurn(
     compactable,
     ...(reasoningParts.length > 0 ? { reasoningSummary: truncateSummary(reasoningParts.join("\n")) } : {}),
     ...(textParts.length > 0 ? { replySummary: truncateSummary(textParts.join("\n")) } : {}),
-    ...(deliveryText ? { deliveryText } : {}),
     ...(noReplyReason !== undefined ? { noReplyReason } : {}),
     ...(note !== undefined ? { note } : {})
   };

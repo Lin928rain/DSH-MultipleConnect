@@ -1,3 +1,5 @@
+import { replyDeliveryChange } from './reply-delivery.mjs';
+
 function assistantText(event) {
   if (event?.type !== 'assistant/message'
     || !Number.isSafeInteger(event.data?.turn)
@@ -15,16 +17,28 @@ function assistantText(event) {
 function completedAssistantTurns(events) {
   const starts = new Map();
   const assistants = new Map();
+  const disabled = new Set();
   const completed = [];
+  let activeTurn = null;
   for (const event of [...events].sort((left, right) => left.seq - right.seq)) {
     if (event?.type === 'turn/start' && Number.isSafeInteger(event.data?.turn)) {
+      activeTurn = event.data.turn;
       starts.set(event.data.turn, event.time);
     }
+    const turn = event?.data?.turn ?? activeTurn;
+    const enabled = replyDeliveryChange(event);
+    if (enabled === true) disabled.delete(turn);
+    if (enabled === false) {
+      disabled.add(turn);
+      assistants.delete(turn);
+    }
     const assistant = assistantText(event);
-    if (assistant) assistants.set(assistant.turn, assistant);
+    if (assistant && !disabled.has(assistant.turn)) assistants.set(assistant.turn, assistant);
     if (event?.type !== 'turn/end' || !Number.isSafeInteger(event.data?.turn)) continue;
+    activeTurn = null;
     const final = assistants.get(event.data.turn);
     assistants.delete(event.data.turn);
+    disabled.delete(event.data.turn);
     if ((event.data?.reason?.kind ?? event.data?.reason) !== 'completed' || !final) continue;
     completed.push({
       ...final,
@@ -35,8 +49,9 @@ function completedAssistantTurns(events) {
   return completed;
 }
 
-function matchingAssistantText(events, quotedAt, toleranceMs) {
+function matchingAssistantText(events, quotedAt, toleranceMs, truncated) {
   const candidates = completedAssistantTurns(events).filter((entry) => {
+    if (truncated && !Number.isFinite(entry.startedAt)) return false;
     if (Number.isFinite(entry.time) && Math.abs(entry.time - quotedAt) <= toleranceMs) {
       return true;
     }
@@ -93,10 +108,10 @@ export async function recoverAssistantTextByTimestamp({
       oldestSeq = Math.min(oldestSeq, event.seq);
       if (Number.isFinite(event.time)) oldestTime = Math.min(oldestTime, event.time);
     }
-    const text = matchingAssistantText([...events.values()], quotedAt, toleranceMs);
+    const text = matchingAssistantText([...events.values()], quotedAt, toleranceMs, page.hasMore);
     const passedTarget = oldestTime <= quotedAt - toleranceMs;
     if (text && (passedTarget || !page.hasMore)) return text;
-    if (!page.hasMore || passedTarget
+    if (!page.hasMore
       || !Number.isFinite(oldestSeq) || oldestSeq === beforeSeq) break;
     beforeSeq = oldestSeq;
   }

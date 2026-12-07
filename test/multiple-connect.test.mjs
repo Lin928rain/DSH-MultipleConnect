@@ -31,6 +31,10 @@ const sample = (id) => ({
   text: `private content ${id}`,
 });
 const configured = (values) => ({ ...DEFAULT_CONNECTION_SETTINGS, ...values });
+const toggleReply = (enabled, error = false) => ({
+  type: 'tool/result', surfaceOp: 'append',
+  data: { message: { isError: error }, meta: { set_im_reply_delivery: enabled } },
+});
 
 function hostFixture() {
   let sequence = 0;
@@ -214,7 +218,7 @@ test('main wake uses one permitted internal DM, with an optional fixed recipient
   } finally { await runtime.close(); }
 });
 
-test('automated main turns and inbox thresholds share the wake recipient and final-reply rules', async () => {
+test('main wakes opt into live IM delivery while other automatic turns keep final delivery', async () => {
   const store = new ConnectStore(':memory:');
   const { host } = hostFixture();
   const listeners = new Map();
@@ -276,9 +280,7 @@ test('automated main turns and inbox thresholds share the wake recipient and fin
     const context = user({ kind: 'runtime-context' }, 'private snapshot');
     const schedule = user({ kind: 'schedule' });
     for (const [input, expected] of [
-      [schedule, 'schedule'],
       [user({ kind: 'continuum', form: 'notice' }), 'restart'],
-      [user({ kind: 'user', rpcId: notice.rpcId }, notice.text), 'threshold'],
       [user({ kind: 'goal' }), 'goal'],
       [user({ kind: 'plugin:example', form: 'notice' }), 'other plugin'],
     ]) {
@@ -300,14 +302,76 @@ test('automated main turns and inbox thresholds share the wake recipient and fin
     }
     finish(sessionId, [schedule, assistant('partial')], 'aborted');
     finish('other-session', [schedule, assistant('private project')]);
+    const threshold = user({ kind: 'user', rpcId: notice.rpcId }, notice.text);
+    const alarm = user({ kind: 'plugin:dsh-proactive', form: 'notice' }, '[dsh-proactive wake alarm once]');
+    alarm.data.id = 'wake-frame';
+    finish(sessionId, [schedule, toggleReply(true), assistant('completed history is never replayed')]);
 
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(sent, ['schedule', 'restart', 'threshold', 'goal', 'other plugin']
+    const tick = () => new Promise((resolve) => setImmediate(resolve));
+    await tick();
+    assert.deepEqual(sent.map(([, , text]) => text), ['restart', 'goal', 'other plugin']);
+    const log = [];
+    const session = { id: sessionId, snapshotEvents: (from, to) => log.slice(from, to) };
+    const publish = (event) => {
+      const entry = { ...event, seq: log.length };
+      log.push(entry);
+      listeners.get('session/event')(session, entry);
+      return entry;
+    };
+    const start = (turn) => publish({ type: 'turn/start', data: { turn } });
+    const end = (turn, kind = 'completed') => publish({ type: 'turn/end', data: { turn, reason: { kind } } });
+    start(1);
+    publish(schedule);
+    publish(assistant('private before enable'));
+    publish({ type: 'tool/call', data: { name: 'set_im_reply_delivery', arguments: '{"enabled":true}' } });
+    publish(toggleReply(true, true));
+    publish(assistant('private after failed enable'));
+    publish(toggleReply(true));
+    const visible = publish(assistant('first visible segment'));
+    listeners.get('session/event')(session, visible);
+    publish(assistant('second visible segment'));
+    await tick();
+    assert.deepEqual(sent.map(([, , text]) => text), ['restart', 'goal', 'other plugin', 'first visible segment', 'second visible segment']);
+    publish(toggleReply(false));
+    publish(assistant('private after disable'));
+    publish(toggleReply(true));
+    publish(assistant('visible after reopen'));
+    end(1, 'aborted');
+
+    start(2);
+    publish(threshold);
+    publish(assistant('next turn starts muted'));
+    publish(toggleReply(true));
+    publish(assistant('inbox segment'));
+    end(2);
+
+    start(3);
+    publish(alarm);
+    publish(threshold);
+    publish(toggleReply(true));
+    publish(assistant('one coalesced wake segment'));
+    end(3);
+    assert.equal(await runtime.triggeredDelivery.alarmNote(session, 'wake-frame'), 'IM delivered (feishu)');
+
+    start(4);
+    publish(schedule);
+    publish(user({ kind: 'user', rpcId: 'desktop-request' }));
+    publish(toggleReply(true));
+    publish(assistant('mixed interactive turn stays off the proactive route'));
+    end(4);
+
+    await tick();
+    assert.deepEqual(sent, ['restart', 'goal', 'other plugin', 'first visible segment', 'second visible segment',
+      'visible after reopen', 'inbox segment', 'one coalesced wake segment']
       .map((text) => ['lark', 'ou_owner', text]));
     await runtime.wakeDelivery.configure({ mode: 'disabled' });
-    finish(sessionId, [schedule, assistant('disabled')]);
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(sent.length, 5);
+    start(5);
+    publish(schedule);
+    publish(toggleReply(true));
+    publish(assistant('disabled by owner'));
+    end(5);
+    await tick();
+    assert.equal(sent.length, 8);
   } finally { await runtime.close(); }
   assert.equal(listeners.size, 0);
 });

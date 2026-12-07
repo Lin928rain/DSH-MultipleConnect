@@ -123,6 +123,11 @@ export function createMessageBreakHandler({ sendSegment, logger = console, suppr
 
   return {
     async handleUpdate(update) {
+      if (update?.type === 'reply-delivery-disabled') {
+        sentText = '';
+        segmentFailed = false;
+        return update;
+      }
       if (!update || update.type !== 'message_break') return update;
 
       if (breakCount >= MAX_MESSAGE_BREAKS_PER_TURN) {

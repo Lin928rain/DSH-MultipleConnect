@@ -170,6 +170,10 @@ export class FeishuLiveCot {
 
   async handle(update) {
     if (!update || this.#completion || this.#broken) return;
+    if (update.type === 'reply-delivery-disabled') {
+      this.#heldAssistant = null;
+      return;
+    }
     if (update.type === 'turn-start') {
       await this.#start(update.turn);
       return;

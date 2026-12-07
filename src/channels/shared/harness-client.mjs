@@ -22,6 +22,7 @@ import { imSourceGuidance } from './im-source-guidance.mjs';
 import { outboundArtifactRegistry } from './semantic/artifact.mjs';
 import { MESSAGE_BREAK_TOOL } from './message-break.mjs';
 import { NO_REPLY_TOOL } from './no-reply.mjs';
+import { isAssistantTextEvent, replyDeliveryChange, SET_IM_REPLY_DELIVERY } from './reply-delivery.mjs';
 import { t } from './i18n.mjs';
 import { watchHarnessMux } from './harness-mux.mjs';
 
@@ -110,7 +111,7 @@ function interactionRegistry(scope) {
 }
 
 function pruneImInputOrigins(origins, now = Date.now()) {
-  for (const [rpcId, expiresAt] of origins) {
+  for (const [rpcId, { expiresAt }] of origins) {
     if (expiresAt > now) continue;
     origins.delete(rpcId);
   }
@@ -119,13 +120,19 @@ function pruneImInputOrigins(origins, now = Date.now()) {
   }
 }
 
-function registerImInputOrigin(registry, rpcId) {
+function registerImInputOrigin(registry, rpcId, sessionId) {
   const origins = registry.imInputOrigins;
   pruneImInputOrigins(origins);
   origins.delete(rpcId);
-  origins.set(rpcId, Date.now() + IM_INPUT_ORIGIN_TTL_MS);
+  origins.set(rpcId, { sessionId, expiresAt: Date.now() + IM_INPUT_ORIGIN_TTL_MS });
   pruneImInputOrigins(origins);
   return () => origins.delete(rpcId);
+}
+
+export function hasDshImInputOrigin(scope, rpcId, sessionId) {
+  if (!scope || typeof rpcId !== 'string' || !rpcId) return false;
+  const origin = interactionRegistry(scope).imInputOrigins.get(rpcId);
+  return origin?.sessionId === sessionId && origin.expiresAt > Date.now();
 }
 
 /** Consume a dsh-im prompt id while handling its durable user/message event. */
@@ -571,6 +578,10 @@ export class HarnessReplyTracker {
   #pendingReasoningChars = 0;
   #reasoning = false;
   #separateAssistantMessages;
+  #replyDeliveryEnabled = true;
+  #replyDeliveryWasDisabled = false;
+  #textEpoch = { revoked: false };
+  #textUpdates = new WeakMap();
 
   constructor({ promptRpcId, afterSeq = -1, reasoning = false, finalAnswerOnly = false, separateAssistantMessages = false }) {
     this.#promptRpcId = promptRpcId;
@@ -609,6 +620,33 @@ export class HarnessReplyTracker {
     return this.#noReply;
   }
 
+  get replyDeliveryWasDisabled() {
+    return this.#replyDeliveryWasDisabled;
+  }
+
+  canPublish(update) {
+    return this.#textUpdates.get(update)?.revoked !== true;
+  }
+
+  #emitTextUpdate(update, pushUpdate) {
+    this.#textUpdates.set(update, this.#textEpoch);
+    pushUpdate(update);
+  }
+
+  #applyReplyDelivery(enabled, pushUpdate) {
+    if (enabled === this.#replyDeliveryEnabled) return;
+    this.#replyDeliveryEnabled = enabled;
+    if (enabled) return;
+    this.#replyDeliveryWasDisabled = true;
+    this.#textEpoch.revoked = true;
+    this.#textEpoch = { revoked: false };
+    this.#assistantText.clear();
+    this.#finalAssistantText?.clear();
+    this.#latestText = '';
+    this.#textAtLastBreak = '';
+    pushUpdate({ type: 'reply-delivery-disabled' });
+  }
+
   get tracking() {
     return this.#targetTurn !== null && !this.#finished;
   }
@@ -628,7 +666,7 @@ export class HarnessReplyTracker {
       ? text.substring(this.#textAtLastBreak.length)
       : text;
     if (!visibleText) return;
-    pushUpdate({ type: 'text', text: visibleText });
+    this.#emitTextUpdate({ type: 'text', text: visibleText }, pushUpdate);
   }
 
   /** Text accumulated since the last message_break (or the full text if none). */
@@ -645,7 +683,7 @@ export class HarnessReplyTracker {
     const text = this.#segmentText();
     if (!text.trim()) return;
     this.#textAtLastBreak = this.#latestText;
-    pushUpdate({ type: 'message_break', text });
+    this.#emitTextUpdate({ type: 'message_break', text }, pushUpdate);
   }
 
   #bufferReasoning(event) {
@@ -755,11 +793,19 @@ export class HarnessReplyTracker {
         }
         continue;
       }
-      if (event.data?.turn !== this.#targetTurn) continue;
-
-      if (this.#finalAssistantText) accumulateFinalAssistantText(this.#finalAssistantText, event);
+      const enabled = replyDeliveryChange(event);
+      const unscopedToggle = enabled !== undefined && event.data?.turn === undefined && this.#openTurn === this.#targetTurn;
+      if (event.data?.turn !== this.#targetTurn && !unscopedToggle) continue;
+      if (enabled !== undefined) {
+        this.#applyReplyDelivery(enabled, pushUpdate);
+        continue;
+      }
+      if (this.#finalAssistantText && (this.#replyDeliveryEnabled || !isAssistantTextEvent(event))) {
+        accumulateFinalAssistantText(this.#finalAssistantText, event);
+      }
 
       if (event.type === 'assistant/chunk' && event.data?.chunk?.type === 'text-delta') {
+        if (!this.#replyDeliveryEnabled) continue;
         const step = event.data?.step ?? 0;
         const index = event.data.chunk.index ?? 0;
         this.#assistantText.appendDelta(step, index, event.data.chunk.text);
@@ -768,18 +814,18 @@ export class HarnessReplyTracker {
       }
 
       if (event.type === 'assistant/message') {
-        const text = assistantMessageText(event);
+        const text = this.#replyDeliveryEnabled ? assistantMessageText(event) : '';
         const step = Number.isSafeInteger(event.data?.step) ? event.data.step : null;
         this.#assistantText.setCanonical(step, text);
         // canonical 定稿且非空时按 step 透出，供分步推送消费方使用；
         // 先于 commitText 透出，保持 text 更新作为批次末尾的既有语义。
         if (text) {
-          pushUpdate({
+          this.#emitTextUpdate({
             type: 'assistant-message',
             step,
             text,
             ...(live ? { turn: this.#targetTurn } : {}),
-          });
+          }, pushUpdate);
         }
         // Thinking-trace channels consume this as the 💭 line that precedes the
         // tool call it explains; only consumers that explicitly subscribed
@@ -793,6 +839,7 @@ export class HarnessReplyTracker {
         const content = event.data?.message?.content;
         if (this.#separateAssistantMessages && Array.isArray(content) && content.some((part) => (
           part?.type === 'tool-call' && part.name !== MESSAGE_BREAK_TOOL && part.name !== NO_REPLY_TOOL
+            && part.name !== SET_IM_REPLY_DELIVERY
         ))) {
           this.#separateBeforeTool(pushUpdate);
         }
@@ -811,9 +858,10 @@ export class HarnessReplyTracker {
         // message." Push a special update with the text accumulated since the
         // last break (or since the start), then advance the break point.
         if (name === MESSAGE_BREAK_TOOL) {
+          if (!this.#replyDeliveryEnabled) continue;
           const segmentText = this.#segmentText();
           this.#textAtLastBreak = this.#latestText;
-          pushUpdate({ type: 'message_break', text: segmentText });
+          this.#emitTextUpdate({ type: 'message_break', text: segmentText }, pushUpdate);
           continue;
         }
 
@@ -823,6 +871,8 @@ export class HarnessReplyTracker {
           this.#noReply = true;
           continue;
         }
+
+        if (name === SET_IM_REPLY_DELIVERY) continue;
 
         if (this.#separateAssistantMessages) this.#separateBeforeTool(pushUpdate);
 
@@ -852,7 +902,7 @@ export class HarnessReplyTracker {
         // Suppress tool/result for message_break — it's a no-op separator,
         // not a real tool whose result needs to be shown as progress.
         // no_reply likewise concludes silently.
-        if (toolName === MESSAGE_BREAK_TOOL || toolName === NO_REPLY_TOOL) continue;
+        if (toolName === MESSAGE_BREAK_TOOL || toolName === NO_REPLY_TOOL || toolName === SET_IM_REPLY_DELIVERY) continue;
         const error = toolResultErrorText(event.data?.error);
         if (live) {
           const providerErrorCode = event.data?.error?.code;
@@ -876,7 +926,7 @@ export class HarnessReplyTracker {
         }
       }
     }
-    return updates;
+    return updates.filter((update) => this.canPublish(update));
   }
 
   consume(entries) {
@@ -893,9 +943,8 @@ export class HarnessReplyTracker {
 export function visibleProgressUpdates(updates, progressMode, separateAssistantMessages = false) {
   if (progressMode === 'all' || progressMode === 'live') return updates;
   const visible = updates.filter((update) => update.type !== 'assistant-message' && update.type !== 'reasoning');
-  return separateAssistantMessages
-    ? visible.filter((update, index) => update.type === 'message_break' || index === visible.length - 1)
-    : visible.slice(-1);
+  return visible.filter((update, index) => update.type === 'reply-delivery-disabled'
+    || (separateAssistantMessages && update.type === 'message_break') || index === visible.length - 1);
 }
 
 export class HarnessRpcError extends Error {
@@ -1808,7 +1857,7 @@ export class HarnessClient {
     );
     const baselineSeq = Math.max(-1, ...(before.events ?? []).map(({ event }) => event.seq ?? -1));
     const promptRpcId = `${this.#rpcIdPrefix}-${randomUUID()}`;
-    const releasePromptInputOrigin = registerImInputOrigin(this.#interactionRegistry, promptRpcId);
+    const releasePromptInputOrigin = registerImInputOrigin(this.#interactionRegistry, promptRpcId, sessionId);
     const tracker = new HarnessReplyTracker({
       promptRpcId, afterSeq: baselineSeq, reasoning, finalAnswerOnly: options.finalAnswerOnly, separateAssistantMessages,
     });
@@ -1828,7 +1877,7 @@ export class HarnessClient {
       const visibleUpdates = visibleProgressUpdates(updates, progressMode, separateAssistantMessages);
       for (const update of visibleUpdates) {
         progressTail = progressTail
-          .then(() => onUpdate(update))
+          .then(() => tracker.canPublish(update) ? onUpdate(update) : undefined)
           .catch((error) => {
             console.warn(
               '[dsh-im] ignored a progress update failure:',
@@ -2021,18 +2070,30 @@ export class HarnessClient {
         // active until turn/end and can therefore outlive a stalled turn.
         while (true) {
           await sleep(300, signal);
-          const history = await this.#sessionRpc(
+          let history = await this.#sessionRpc(
             'session.history',
             { sessionId, maxMessages: 50 },
             30_000,
             { signal },
           );
+          const entries = [...history.events ?? []];
+          while (history.hasMore === true) {
+            const oldest = Math.min(...(history.events ?? []).map((entry) => (entry.event ?? entry).seq));
+            if (!Number.isSafeInteger(oldest) || oldest <= tracker.lastSeq + 1) break;
+            history = await this.#sessionRpc(
+              'session.history', { sessionId, maxMessages: 50, beforeSeq: oldest }, 30_000, { signal },
+            );
+            const preceding = (history.events ?? []).filter((entry) => (entry.event ?? entry).seq < oldest);
+            if (preceding.length === 0 && history.hasMore === true) throw new Error('Harness history cursor did not advance');
+            if (preceding.length === 0) break;
+            entries.push(...preceding);
+          }
           const wasActive = ownership?.active === true;
           if (ownership) {
-            this.#consumeInteractionOwnerships(sessionId, history.events ?? []);
+            this.#consumeInteractionOwnerships(sessionId, entries);
             if (!wasActive && ownership.active) ownership.reconnect?.();
           }
-          await consumeProgress(history.events ?? []);
+          await consumeProgress(entries);
           if (tracker.finished) {
             turnFinished = true;
             if (!ownership?.stopRequested && !harnessTurnSucceeded(tracker.reason)) {
@@ -2066,6 +2127,7 @@ export class HarnessClient {
             if (tracker.finalAnswer) return tracker.finalAnswer;
             if (artifactCount > 0) return '';
             if (artifactHandoffError) throw artifactHandoffError;
+            if (tracker.replyDeliveryWasDisabled) return '';
             // A completed turn can do all its work through tools without text.
             // Missing end reasons retain the existing empty-reply failure.
             if (tracker.reason != null && harnessTurnSucceeded(tracker.reason)) {
@@ -2078,7 +2140,7 @@ export class HarnessClient {
             // An admission gate can block before user/message supplies rpcId.
             // This event only prompts a Session-level archive check; it never
             // grants ownership of another caller's turn, artifacts or approvals.
-            const blockedSeq = Math.max(checkedBlockedSeq, ...(history.events ?? [])
+            const blockedSeq = Math.max(checkedBlockedSeq, ...entries
               .map((entry) => entry?.event ?? entry)
               .filter((event) => event?.type === 'turn/end'
                 && (event.data?.reason?.kind ?? event.data?.reason) === 'blocked'

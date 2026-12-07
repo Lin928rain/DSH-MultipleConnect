@@ -18,6 +18,7 @@
 
 import { boundContextSummary, createUserMessage, type UserMessage } from "@deepseek-ai/dsh-llm";
 import { localProjection, makeLocalFormatter, PROACTIVE_PLUGIN, type Alarm } from "./domain.js";
+import { PROACTIVE_WAKE_PREFIX } from "../../../src/channels/shared/triggered-reply.mjs";
 
 export type UserPresence = "live" | "cold";
 
@@ -34,7 +35,7 @@ export interface FramingContext {
  * analysis on framing notices (never on compaction tombstones), so the marker
  * must stay distinct from {@link TOMBSTONE_MARKER} in compact.ts.
  */
-export const FRAMING_MARKER = "[dsh-proactive wake ";
+export const FRAMING_MARKER = PROACTIVE_WAKE_PREFIX;
 
 /**
  * Session-format v4 producer-owned source kind for this plugin's durable

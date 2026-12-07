@@ -16,6 +16,8 @@ import { installOutboundArtifactTool } from '../../src/channels/shared/semantic/
 import { installMessageBreakTool } from '../../src/channels/shared/message-break.mjs';
 import { installNoReplyTool } from '../../src/channels/shared/no-reply.mjs';
 import { installImSendTool } from '../../src/channels/shared/im-send-tool.mjs';
+import { installReplyDeliveryTool } from './reply-delivery-tool.mjs';
+import { replyDeliveryTurnKind } from './triggered-reply-delivery.mjs';
 import { installHostLanguage } from './host-language.mjs';
 import { installHostLanguageRpc } from './host-language-rpc.mjs';
 import { installDeliveryRpc } from './delivery-rpc.mjs';
@@ -233,8 +235,7 @@ export function createImHostPlugin(internals = {}) {
               dataDir: join(connectDataDirectory(config), 'proactive'),
               currentMain: async () => (await runtime.main.ensure())?.sessionId,
               isMain: (id) => runtime.main.current()?.sessionId === id,
-              deliverReply: (sessionId, text) => runtime.wakeDelivery.send(sessionId, text),
-              isInboxNotification: runtime.isInboxNotification,
+              deliveryNote: runtime.triggeredDelivery.alarmNote,
               archived: (id) => proactiveCtx.get('workspaceRegistry', false)?.archivedSessionIds.includes(id),
             });
             proactiveCtx.effect(() => dispose, 'dsh-multiple-connect scheduler');
@@ -266,28 +267,20 @@ export function createImHostPlugin(internals = {}) {
     } else if (ctx?.sessions && typeof ctx.on === 'function') {
       startTitlePrefix(ctx);
     }
-    if (typeof ctx?.inject === 'function') {
-      ctx.inject(['tools', 'systemPrompt'], (toolCtx) => {
-        installOutboundArtifactTool(toolCtx);
-        installNoReplyTool(toolCtx);
-        if (config.messageBreak !== false) {
-          installMessageBreakTool(toolCtx);
-        }
-        if (config.imSendTool !== false) {
-          installImSendTool(toolCtx, { send: imSend });
-          if (runtime) installInboxTools(toolCtx, runtime, deliveryService);
-        }
-      });
-    } else {
-      installOutboundArtifactTool(ctx);
-      installNoReplyTool(ctx);
-      if (config.messageBreak !== false) {
-        installMessageBreakTool(ctx);
-      }
+    const installChannelTools = (toolCtx) => {
+      installOutboundArtifactTool(toolCtx);
+      installNoReplyTool(toolCtx);
+      installReplyDeliveryTool(toolCtx, (session) => replyDeliveryTurnKind(ctx.root ?? ctx, session, runtime));
+      if (config.messageBreak !== false) installMessageBreakTool(toolCtx);
       if (config.imSendTool !== false) {
-        installImSendTool(ctx, { send: imSend });
-        if (runtime) installInboxTools(ctx, runtime, deliveryService);
+        installImSendTool(toolCtx, { send: imSend });
+        if (runtime) installInboxTools(toolCtx, runtime, deliveryService);
       }
+    };
+    if (typeof ctx?.inject === 'function') {
+      ctx.inject(['tools', 'systemPrompt'], installChannelTools);
+    } else {
+      installChannelTools(ctx);
     }
     try {
       startInjectedContext(ctx, { logger });

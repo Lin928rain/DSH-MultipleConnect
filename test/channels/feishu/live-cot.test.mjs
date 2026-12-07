@@ -121,6 +121,21 @@ test('FeishuLiveCot bounds tool output and closes failed turns', async () => {
   });
 });
 
+test('closing reply delivery clears held assistant text and keeps the thinking trace', async () => {
+  const { cot, calls } = fixture();
+  await cot.handle({ type: 'turn-start', turn: 7 });
+  await cot.handle({ type: 'assistant-message', turn: 7, text: 'unpublished reply' });
+  await cot.handle({ type: 'reply-delivery-disabled' });
+  await cot.handle({ type: 'reasoning', turn: 7, text: 'thinking trace' });
+  await cot.handle({ type: 'tool', turn: 7, callId: 'read-1', name: 'read_file' });
+  await cot.handle({ type: 'tool-result', turn: 7, callId: 'read-1', text: 'tool result' });
+  await cot.finish();
+  const events = decoded(calls);
+  assert.equal(events.some(({ type }) => type === 'TEXT_MESSAGE_CONTENT'), false);
+  assert.ok(events.some(({ type }) => type === 'REASONING_MESSAGE_CONTENT'));
+  assert.ok(events.some(({ type }) => type === 'TOOL_CALL_RESULT'));
+});
+
 test('FeishuLiveCot keeps visible text when native event content is truncated', async () => {
   const { cot, calls } = fixture();
   const longText = 'x'.repeat(8_000);

@@ -76,6 +76,8 @@ export function createDingTalkCardStream({
   let phase = signal?.aborted ? 'aborted' : 'idle';
   let cardRequest = null;
   let pendingText = null;
+  let pendingIsReply = false;
+  let visibleReply = '';
   let scheduledUpdate = null;
   let updateWorker = null;
   let finishPromise = null;
@@ -139,10 +141,12 @@ export function createDingTalkCardStream({
     }
 
     const text = pendingText;
+    const reply = pendingIsReply;
     pendingText = null;
     updateWorker = (async () => {
       try {
         await api.updateAiCard({ ...cardRequest, text, finished: false });
+        if (reply) visibleReply = text;
         lastUpdateAt = readClock();
       } catch {
         if (signal?.aborted || phase === 'aborted') return;
@@ -154,7 +158,7 @@ export function createDingTalkCardStream({
     });
   };
 
-  const start = async (initialText) => {
+  const start = async (initialText, { reply = false } = {}) => {
     requiredText(initialText, 'initialText');
     if (phase !== 'idle') return false;
     phase = 'starting';
@@ -182,6 +186,7 @@ export function createDingTalkCardStream({
         return false;
       }
       lastUpdateAt = readClock();
+      if (reply) visibleReply = initialText;
       phase = 'active';
       return true;
     } catch {
@@ -194,15 +199,15 @@ export function createDingTalkCardStream({
     }
   };
 
-  const push = (progressText) => {
+  const push = (progressText, { reply = false } = {}) => {
     requiredText(progressText, 'progressText');
     if (phase !== 'active') return;
     pendingText = progressText;
+    pendingIsReply = reply;
     if (!scheduledUpdate && !updateWorker) launchUpdate();
   };
 
-  const finish = (finalText) => {
-    requiredText(finalText, 'finalText');
+  const finishCard = (finalText) => {
     if (phase === 'finished') return Promise.resolve(true);
     if (phase === 'finishing') return finishPromise;
     if (phase !== 'active') return Promise.resolve(false);
@@ -215,7 +220,7 @@ export function createDingTalkCardStream({
       if (activeUpdate) await activeUpdate;
       if (phase !== 'finishing') return false;
       try {
-        await api.finishAiCard({ ...cardRequest, text: finalText });
+        await api.finishAiCard({ ...cardRequest, text: finalText ?? visibleReply });
         if (phase !== 'finishing') return false;
         close('finished');
         return true;
@@ -234,7 +239,8 @@ export function createDingTalkCardStream({
   return Object.freeze({
     start,
     push,
-    finish,
+    finish: (text) => finishCard(requiredText(text, 'finalText')),
+    finishVisibleReply: () => finishCard(null),
     get providerMessageIds() {
       return cardRequest?.cardInstanceId ? [cardRequest.cardInstanceId] : [];
     },

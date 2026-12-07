@@ -189,8 +189,7 @@ export interface AgentHandleLike {
 }
 
 export interface WakeDriverDeps {
-  deliverReply?: (sessionId: string, text: string) => Promise<string | undefined>;
-  isInboxNotification?: (id: unknown) => boolean;
+  deliveryNote?: (session: unknown, frameId: string) => Promise<string | undefined>;
   agents: AgentsFacade;
   /** Persisted-session reader for forking from cold parents (optional: fork degrades to failed when absent). */
   sessionPersistence?: SessionInspectLike;
@@ -447,7 +446,7 @@ export class WakeDriver {
     if (!claimed) return { outcome: "busy" };
     await agent.whenIdle();
     const analysis = analyzeWakeTurn(
-      sessionLogOf(agent.session) as unknown as MinimalEvent[], startIndex, this.deps.isInboxNotification,
+      sessionLogOf(agent.session) as unknown as MinimalEvent[], startIndex,
     );
     // Collapse the wake exchange off the model surface ONLY when the model
     // explicitly asserted the turn is reclaimable via proactive_reclaim (see
@@ -462,22 +461,15 @@ export class WakeDriver {
         this.compactWake(agent, startIndex, alarm, firedAt, compaction, analysis.noReplyReason);
       }
     }
-    let note = analysis.note;
-    if (analysis.deliveryText && this.deps.deliverReply) {
-      try {
-        note = await this.deps.deliverReply(actualSessionId, analysis.deliveryText) ?? note;
-      } catch (error) {
-        this.deps.log("warn", "wake IM delivery failed for alarm " + alarm.id + ": " + String(error));
-        note = "IM delivery failed";
-      }
-    }
+    const deliveryNote = await this.deps.deliveryNote?.(agent.session, message.id);
+    const note = [analysis.note, deliveryNote].filter(Boolean).join(". ");
     return {
       outcome: "ok",
       sessionId: actualSessionId,
       analysis: {
         decision: analysis.decision,
         budgetDelta: analysis.budgetDelta,
-        ...(note !== undefined ? { note } : {}),
+        ...(note ? { note } : {}),
         ...(analysis.reasoningSummary !== undefined ? { reasoningSummary: analysis.reasoningSummary } : {}),
         ...(analysis.replySummary !== undefined ? { replySummary: analysis.replySummary } : {}),
         ...(analysis.noReplyReason !== undefined ? { noReplyReason: analysis.noReplyReason } : {})

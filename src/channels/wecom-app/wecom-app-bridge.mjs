@@ -573,8 +573,10 @@ export class WecomAppBridge {
     }
     let batchSettled = batchSubmission === null;
     let promptRecorded = false;
-    let streamActive = Boolean(sink && !sink.finished());
+    const streamActive = Boolean(sink && !sink.finished());
     let streamedText = '';
+    let retainedStreamText = '';
+    const streamText = (text) => [retainedStreamText, text].filter(Boolean).join('\n\n');
     try {
       const promptMessage = preparedMessage ?? wecomAppInboundMessage(message, this.#api);
       const text = promptMessage.content;
@@ -670,10 +672,15 @@ export class WecomAppBridge {
               ? async (update) => {
                   if (messageBreakHandler) {
                     await messageBreakHandler.handleUpdate(update);
+                    if (update?.type !== 'reply-delivery-disabled') return;
+                  }
+                  if (update?.type === 'reply-delivery-disabled' && streamActive) {
+                    retainedStreamText = this.#streamRegistry.discardPendingStreamText(sink.streamId);
+                    streamedText = retainedStreamText;
                     return;
                   }
                   if (update?.type !== 'text' || !streamActive) return;
-                  streamedText = update.text;
+                  streamedText = streamText(update.text);
                   this.#streamRegistry.appendStream(sink.streamId, streamedText, { replace: true });
                 }
               : undefined,
@@ -715,8 +722,9 @@ export class WecomAppBridge {
         ? messageBreakHandler.remainingText(baseAnswer)
         : baseAnswer;
       if (streamActive && !sink.finished()) {
-        if (displayAnswer && displayAnswer !== streamedText) {
-          this.#streamRegistry.appendStream(sink.streamId, displayAnswer, { replace: true });
+        const finalStreamText = streamText(displayAnswer);
+        if (finalStreamText && finalStreamText !== streamedText) {
+          this.#streamRegistry.appendStream(sink.streamId, finalStreamText, { replace: true });
         }
         this.#streamRegistry.finishStream(sink.streamId);
       }

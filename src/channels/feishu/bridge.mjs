@@ -4947,6 +4947,7 @@ export class FeishuHarnessBridge {
   /** Sync only this interaction's cards; earlier interactions remain sealed. */
   async #syncStepCardChunks(card, chunks, status, stepCardPanels) {
     const answerVersion = card.answerVersion ?? 0;
+    const answerBlocks = card.answerStart === null ? [] : card.blocks.slice(card.answerStart, card.answerEnd + 1);
     const activeIds = card.cardIds.slice(card.activeCardStart);
     const groups = chunks.length ? [...chunks] : [[]];
     // Retain the last message as the live card when a rewritten answer shrinks.
@@ -4979,6 +4980,7 @@ export class FeishuHarnessBridge {
     card.messageId = activeIds.at(-1);
     card.chunkCount = activeIds.length;
     card.renderedAnswerVersion = answerVersion;
+    card.renderedAnswerBlocks = answerBlocks;
   }
 
   async #renderStepCardNow(chatId, card) {
@@ -5100,6 +5102,7 @@ export class FeishuHarnessBridge {
     card.chunkCount = 1;
     card.answerStart = null;
     card.answerEnd = null;
+    card.renderedAnswerBlocks = [];
     card.lastRenderAt = 0;
   }
 
@@ -5636,6 +5639,24 @@ export class FeishuHarnessBridge {
           },
         } : {}),
         onUpdate: async (update) => {
+          if (update.type === 'reply-delivery-disabled') {
+            pendingStep = null;
+            postedAssistantText.length = 0;
+            assistantPostsAtLastBreak = 0;
+            await messageBreakHandler?.handleUpdate(update);
+            await cot?.handle(update);
+            const card = streamingCard ? this.#stepCards.get(key) : null;
+            if (card?.answerStart != null) {
+              // Keep written blocks as history. A draft still awaiting its
+              // scheduled render must not surface when the card next updates.
+              if (card.renderedAnswerVersion !== card.answerVersion) {
+                card.blocks.splice(card.answerStart, card.answerEnd - card.answerStart + 1, ...(card.renderedAnswerBlocks ?? []));
+              }
+              card.answerStart = null;
+              card.answerEnd = null;
+            }
+            return;
+          }
           if (separateAssistantMessages && update.type === 'message_break' && splitOnMessageBreak) {
             await postAssistantText(remainingAssistantText(update.text ?? '', assistantPostsAtLastBreak));
             assistantPostsAtLastBreak = postedAssistantText.length;
@@ -5759,7 +5780,7 @@ export class FeishuHarnessBridge {
         return { ...delivery, textDeliveryErrors: 0 };
       }
     }
-    if (separateAssistantMessages && !deliveryText?.trim()) {
+    if (!deliveryText?.trim()) {
       const delivery = await this.#deliverArtifacts(chatId, messageId, completed.artifacts ?? []);
       return { ...delivery, textDeliveryErrors: 0 };
     }
@@ -6025,6 +6046,10 @@ export class FeishuHarnessBridge {
                 }
               },
               onUpdate: async (update) => {
+                if (update.type === 'reply-delivery-disabled') {
+                  await controller.pauseReply?.();
+                  return;
+                }
                 // progressStatus=false: drop tool/status progress text
                 // ("正在使用{name}…", "正在整理结果…"); only stream real text.
                 if (!progressHintsEnabled

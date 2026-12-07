@@ -54,7 +54,42 @@ export function createWakeDelivery({ store, main, deliveryService, providerFor, 
   }
 
   const describe = ({ id, botId, channel, chatId, conversationId, name }) => ({ id, botId, channel, chatId, conversationId, name });
+  function open(sessionId) {
+    let originalRecipient;
+    let originalConfig;
+    return async (text) => {
+      if (main.current()?.sessionId !== sessionId) return undefined;
+      const config = settings();
+      if (config.mode === 'disabled') return 'IM delivery disabled';
+      const bots = await deliveryService.listBots();
+      const recipient = selectedRecipient(config, bots);
+      if (!recipient) {
+        if (recipient === undefined) return 'IM delivery skipped: no eligible internal private chat';
+        return config.mode === 'pinned' ? 'IM delivery skipped: selected chat is unavailable'
+          : 'IM delivery skipped: choose one internal private chat in DSH-MultipleConnect settings';
+      }
+      const configKey = JSON.stringify(config);
+      originalRecipient ??= recipient.id;
+      originalConfig ??= configKey;
+      const authorize = () => {
+        if (main.current()?.sessionId === sessionId && configKey === originalConfig
+          && JSON.stringify(settings()) === originalConfig
+          && selectedRecipient(config, bots)?.id === originalRecipient) return true;
+        throw Object.assign(new Error('Wake delivery route changed before sending.'), { code: 'stale-route' });
+      };
+      try {
+        authorize();
+        await deliveryService.send(recipient.botId, recipient.target, text, { authorize });
+        return 'IM delivered (' + recipient.channel + ')';
+      } catch (error) {
+        const code = error?.code ?? 'delivery-failed';
+        logger.warn?.('[dsh-multiple-connect] automatic IM delivery failed:', recipient.channel, code);
+        return 'IM delivery failed (' + recipient.channel + ': ' + code + ')';
+      }
+    };
+  }
   return {
+    open,
     async status() {
       const config = settings();
       const bots = await deliveryService.listBots();
@@ -80,31 +115,6 @@ export function createWakeDelivery({ store, main, deliveryService, providerFor, 
         throw new Error('Invalid wake delivery settings.');
       }
     },
-    async send(sessionId, text) {
-      if (main.current()?.sessionId !== sessionId) return undefined;
-      const config = settings();
-      if (config.mode === 'disabled') return 'IM delivery disabled';
-      const bots = await deliveryService.listBots();
-      const recipient = selectedRecipient(config, bots);
-      if (!recipient) {
-        if (recipient === undefined) return 'IM delivery skipped: no eligible internal private chat';
-        return config.mode === 'pinned' ? 'IM delivery skipped: selected chat is unavailable'
-          : 'IM delivery skipped: choose one internal private chat in DSH-MultipleConnect settings';
-      }
-      const authorize = () => {
-        if (main.current()?.sessionId === sessionId
-          && JSON.stringify(settings()) === JSON.stringify(config)
-          && selectedRecipient(config, bots)?.id === recipient.id) return true;
-        throw Object.assign(new Error('Wake delivery route changed before sending.'), { code: 'stale-route' });
-      };
-      try {
-        await deliveryService.send(recipient.botId, recipient.target, text, { authorize });
-        return 'IM delivered (' + recipient.channel + ')';
-      } catch (error) {
-        const code = error?.code ?? 'delivery-failed';
-        logger.warn?.('[dsh-multiple-connect] automatic IM delivery failed:', recipient.channel, code);
-        return 'IM delivery failed (' + recipient.channel + ': ' + code + ')';
-      }
-    },
+    send: (sessionId, text) => open(sessionId)(text),
   };
 }

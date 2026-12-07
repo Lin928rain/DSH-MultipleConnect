@@ -1473,10 +1473,12 @@ export class DingtalkHarnessBridge {
         }));
         contextEnhanced = content !== originalContent;
       }
-      if (humanize.streaming
+      const canStream = humanize.streaming
         && typeof this.#api.createAiCard === 'function'
         && typeof this.#api.updateAiCard === 'function'
-        && typeof this.#api.finishAiCard === 'function') {
+        && typeof this.#api.finishAiCard === 'function';
+      let reopenCard = false;
+      const startCard = async (initialText, { reply = false } = {}) => {
         cardStream = createDingTalkCardStream({
           api: this.#api,
           clientId: this.#clientId,
@@ -1486,12 +1488,11 @@ export class DingtalkHarnessBridge {
           logger: this.#logger,
         });
         const startedAt = Date.now();
-        const initialCardText = humanize.progressStatus === false
-          ? t('…') : t(CARD_INITIAL_TEXT);
-        lastCardText = initialCardText;
-        cardStarted = await cardStream.start(initialCardText);
+        lastCardText = initialText;
+        cardStarted = await cardStream.start(initialText, { reply });
         if (cardStarted) cardStartedAt = startedAt;
-      }
+      };
+      if (canStream) await startCard(humanize.progressStatus === false ? t('…') : t(CARD_INITIAL_TEXT));
       let lastSegmentAt = 0;
       const sendSegment = async (segmentText) => {
         const remaining = 3000 - (Date.now() - lastSegmentAt);
@@ -1531,6 +1532,19 @@ export class DingtalkHarnessBridge {
                 if (handled === null) return;
                 update = handled;
               }
+              if (update.type === 'reply-delivery-disabled') {
+                if (cardStarted) {
+                  await cardStream.finishVisibleReply();
+                  cardStarted = false;
+                  reopenCard = true;
+                }
+                return;
+              }
+              if (reopenCard && update.type === 'text' && !separateAssistantMessages) {
+                reopenCard = false;
+                await startCard(update.text, { reply: true });
+                return;
+              }
               // progressStatus=false: drop tool/status progress text
               // ("正在使用{name}…", "正在整理结果…"); only push real text.
               if (cardStarted) {
@@ -1538,7 +1552,7 @@ export class DingtalkHarnessBridge {
                 if (humanize.progressStatus === false
                   && update.type !== 'text' && update.type !== 'assistant-message') return;
                 lastCardText = progressText(update);
-                cardStream.push(lastCardText);
+                cardStream.push(lastCardText, { reply: update.type === 'text' });
               }
             }
             : undefined,

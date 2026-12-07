@@ -45,7 +45,7 @@ const assistant = (text) => ({ type: 'assistant/message', data: { text } });
 const tool = (name, type = 'tool/call') => ({ type, data: { name } });
 const end = (kind) => ({ type: 'turn/end', data: { reason: { kind } } });
 
-test('a completed wake forwards the full final answer from its own framed turn', () => {
+test('a wake keeps its local reply summary and budget for its own framed turn', () => {
   const final = 'wake reply '.repeat(50).trim();
   const actual = analyzeWakeTurn([
     start, wake, { type: 'user/message', data: { source: { kind: 'runtime-context', form: 'snapshot' } } },
@@ -53,28 +53,20 @@ test('a completed wake forwards the full final answer from its own framed turn',
     start, user, assistant('A subsequent conversation'), end('completed'),
   ], 0);
   assert.equal(actual.decision, 'reply');
-  assert.equal(actual.deliveryText, final);
+  assert.equal(actual.budgetDelta, 1);
+  assert.match(actual.replySummary, /^A pre-tool progress message\nwake reply /u);
+  assert.doesNotMatch(actual.replySummary, /subsequent conversation/u);
   assert.ok(actual.replySummary.length < final.length);
 });
 
-test('an explicit tool send, silence, failed or steered wake does not auto-forward', () => {
-  for (const step of [tool('send_im'), tool('send_im', 'tool/code-dispatch-start'),
-    tool('no_reply'), tool('proactive_reclaim'), user]) {
-    assert.equal(analyzeWakeTurn([start, wake, step, assistant('Text'), end('completed')], 0).deliveryText, undefined);
-  }
-  assert.equal(analyzeWakeTurn([start, wake, assistant('Partial'), end('aborted')], 0).deliveryText, undefined);
-  assert.equal(analyzeWakeTurn([start, user, assistant('Unrelated'), end('completed')], 0).deliveryText, undefined);
-  assert.equal(analyzeWakeTurn([start, user, wake, assistant('Mixed user reply'), end('completed')], 0).deliveryText, undefined);
+test('a scheduled wake can finish quietly or explicitly reclaim its DSH turn', () => {
+  assert.equal(analyzeWakeTurn([start, wake, tool('no_reply'), end('completed')], 0).compactable, false);
+  const reclaimed = analyzeWakeTurn([start, wake, tool('proactive_reclaim'), end('completed')], 0);
+  assert.equal(reclaimed.decision, 'no_reply');
+  assert.equal(reclaimed.compactable, true);
 });
 
-test('an alarm sharing a turn with an inbox threshold is still eligible for one automatic delivery', () => {
-  const notice = { type: 'user/message', data: { source: { kind: 'user', rpcId: 'known-notice' } } };
-  const schedule = { type: 'user/message', data: { source: { kind: 'schedule' } } };
-  assert.equal(analyzeWakeTurn([start, schedule, wake, notice, assistant('Combined'), end('completed')],
-    0, (id) => id === 'known-notice').deliveryText, 'Combined');
-});
-
-test('the scheduler driver forwards one settled answer and records delivery failure without re-running the alarm', async () => {
+test('the scheduler settles once and records the DSH answer independently of IM delivery', async () => {
   const events = [];
   const session = { events, get seq() { return events.length; } };
   let wakeCount = 0;
@@ -89,28 +81,14 @@ test('the scheduler driver forwards one settled answer and records delivery fail
       events.push(assistant('正文'), end('completed'));
     },
   };
-  const delivered = [];
-  let fail = false;
   const driver = new WakeDriver({
     agents: { get: () => agent },
     config: DEFAULT_CONFIG,
     log() {},
-    async deliverReply(sessionId, text) {
-      assert.equal(sessionId, 'main');
-      if (fail) throw new Error('simulated provider failure');
-      delivered.push(text);
-      return 'IM delivered';
-    },
   });
   const alarm = { id: 'alarm', type: 'once', prompt: '通知我', timeZone: 'UTC', target: { mode: 'resume', sessionId: 'main' } };
   const success = await driver.fire(alarm);
   assert.equal(success.outcome, 'ok');
-  assert.equal(success.analysis.note, 'IM delivered');
-  assert.deepEqual(delivered, ['正文']);
-
-  fail = true;
-  const failedDelivery = await driver.fire(alarm);
-  assert.equal(failedDelivery.outcome, 'ok');
-  assert.equal(failedDelivery.analysis.note, 'IM delivery failed');
-  assert.equal(wakeCount, 2);
+  assert.equal(success.analysis.replySummary, '正文');
+  assert.equal(wakeCount, 1);
 });

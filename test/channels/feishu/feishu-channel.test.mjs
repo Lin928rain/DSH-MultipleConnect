@@ -102,6 +102,31 @@ function finalCardContents(calls) {
   });
 }
 
+test('pausing Feishu reply text preserves visible content and starts a new card for later text', async () => {
+  const { client, calls } = fakeClient();
+  const channel = new VerifiedFeishuChannel({ client });
+  const result = await channel.stream('oc_chat', {
+    markdown: async (controller) => {
+      await controller.setContent('Visible before pause');
+      await controller.pauseReply();
+      await controller.setContent('background progress', { transient: true });
+      await controller.setContent('Visible after pause');
+    },
+  });
+  assert.deepEqual(finalCardContents(calls), ['Visible before pause', 'Visible after pause']);
+  assert.deepEqual(result.providerMessageIds, ['om-stream', 'om-stream-2']);
+  assert.equal(calls.recalls.length, 0);
+});
+
+test('pausing an untouched Feishu card removes its placeholder without a final reply', async () => {
+  const { client, calls } = fakeClient();
+  const channel = new VerifiedFeishuChannel({ client });
+  const result = await channel.stream('oc_chat', { markdown: (controller) => controller.pauseReply() });
+  assert.deepEqual(result.providerMessageIds, []);
+  assert.equal(calls.recalls.length, 1);
+  assert.equal(calls.updates.length, 0);
+});
+
 test('VerifiedFeishuChannel streams content and verifies terminal settings', async () => {
   const { client, calls } = fakeClient();
   const channel = new VerifiedFeishuChannel({ client, initialText: '正在思考…' });

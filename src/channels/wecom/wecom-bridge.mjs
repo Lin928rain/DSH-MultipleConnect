@@ -1376,6 +1376,8 @@ export class WecomHarnessBridge {
     // "正在思考中…" bubble appears; the first real text fills it.
     let streamThinkingText = '';
     let streamAnswerText = '';
+    let visibleStreamReply = '';
+    let reopenStream = false;
     let batchSettled = batchSubmission === null;
     let promptRecorded = false;
     let preAsk = null;
@@ -1529,6 +1531,19 @@ export class WecomHarnessBridge {
                   update = handled;
                 }
                 if (typeof this.#client.replyStreamNonBlocking !== 'function') return;
+                if (update?.type === 'reply-delivery-disabled') {
+                  if (streamStarted) {
+                    await this.#client.replyStream(frame, streamId, visibleStreamReply, true).catch((error) => {
+                      this.#logger.warn?.('[dsh-im:wecom] unable to close the reply stream:', error);
+                    });
+                    streamStarted = false;
+                    reopenStream = true;
+                    streamId = this.#generateReqId('stream');
+                  }
+                  streamAnswerText = '';
+                  visibleStreamReply = '';
+                  return;
+                }
                 if (update?.type === 'text') {
                    // Keep the thinking stream for process status. The text is
                    // sent at the next tool boundary or at turn completion.
@@ -1546,11 +1561,14 @@ export class WecomHarnessBridge {
                 if (!streamStarted) {
                   // Lazy: the first non-empty preview opens the stream with
                   // that content; nothing was sent upfront.
-                  if (!lazyStream) return;
+                  if ((!lazyStream && !reopenStream) || (reopenStream && update?.type !== 'text')) return;
+                  reopenStream = false;
                   await openStream(preview);
+                  if (streamStarted && streamAnswerText) visibleStreamReply = preview;
                   return;
                 }
                 await this.#client.replyStreamNonBlocking(frame, streamId, preview, false);
+                if (streamAnswerText) visibleStreamReply = preview;
               }
             : undefined,
           onInteraction: (interaction) => this.#handleInteraction(interaction, {

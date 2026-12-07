@@ -931,7 +931,9 @@ export class TextHarnessBridge {
       // stream carrier (or a failed open) leaves delivery to the final message.
       // A thinking stream wins wherever the channel has one: its trace lines are
       // permanent separate messages, so there is no placeholder to open lazily.
-      const openReplyStream = async () => {
+      let reopenReplyStream = false;
+      let replyDeliveryPaused = false;
+      const openReplyStream = async (forceLazy = false) => {
         semanticStream = false;
         thinkingStream = false;
         carrierStreamedText = false;
@@ -948,7 +950,7 @@ export class TextHarnessBridge {
             );
           }
         }
-        const streamOptions = lazyStream ? { lazy: true } : undefined;
+        const streamOptions = lazyStream || forceLazy ? { lazy: true } : undefined;
         if (typeof this.#bot.openDeliveryStream === 'function') {
           try {
             const opened = await this.#bot.openDeliveryStream(target, streamOptions);
@@ -1196,6 +1198,19 @@ export class TextHarnessBridge {
               if (handled === null) return;
               update = handled;
             }
+            if (update.type === 'reply-delivery-disabled') {
+              replyDeliveryPaused = true;
+              if (stream && !thinkingStream) {
+                await stream.cancel?.();
+                stream = null;
+                reopenReplyStream = true;
+              }
+              return;
+            }
+            if (reopenReplyStream && update.type === 'text') {
+              reopenReplyStream = false;
+              stream = await openReplyStream(true);
+            }
             if (!stream) return;
             if (thinkingMode) {
               // Only the 💭 and 🔧 lines are surfaced; status/text updates
@@ -1270,6 +1285,7 @@ export class TextHarnessBridge {
       // status reaction, drop any open draft, send nothing.
       if (!cleanText(answer) && artifacts.length === 0) {
         message.statusReaction?.clear();
+        if (replyDeliveryPaused) await stream?.finishProgress?.();
         stream?.cancel?.();
         return;
       }

@@ -51,7 +51,7 @@ const EN = Object.freeze({
   '创建主对话': 'Create main conversation',
   '使用默认工作区创建主对话': 'Create main conversation in default workspace',
   '正在创建主对话…': 'Creating the main conversation…',
-  '闹钟、定时任务、重启恢复和外连提醒等触发的主对话回复，可以自动发到一个内连私聊。自动选择仅在符合条件的私聊只有一个时发送。': 'Replies triggered by alarms, scheduled tasks, restart recovery, or inbox notifications in the main conversation can go to one internal direct chat. Automatic selection sends only when exactly one chat is eligible.',
+  '闹钟、定时任务和外连提醒默认仅在 DSH 回复。Agent 开启本轮投递后，正文会发到这里选定的内连私聊。自动选择仅在符合条件的私聊只有一个时发送。': 'Alarms, scheduled tasks, and external inbox wakes keep replies in DSH by default. If the agent enables delivery for the turn, assistant text goes to the internal direct chat selected here. Automatic selection sends only when exactly one chat is eligible.',
   '主动投递收件人': 'Automatic delivery recipient',
   '自动选择唯一符合条件的私聊': 'Automatically select the only eligible chat',
   '仅在 DSH 回复': 'Reply in DSH only',

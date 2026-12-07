@@ -10,7 +10,9 @@ Each connection has defaults for connection mode, external notifications, and th
 
 Snowluma uses its OneBot v11 WebSocket server. Configure the URL, access token, and allowed QQ users and groups in the Snowluma settings. Each Snowluma connection can choose queue, steer, or interrupt, or inherit the global default. Steer and interrupt apply to active turns started by the same QQ chat. The integrated proactive scheduler supports single and recurring alarms, Cron, schedule files, quiet hours, and archived-main replacement for alarms that follow the current main conversation.
 
-Final replies from alarms, DSH scheduled tasks, restart recovery, external inbox thresholds, webhooks, and other automated turns in the main conversation share **General settings → Automatic delivery settings**. The default sends to the sole eligible internal direct chat. You can select a recipient or keep replies in DSH. Turns that call `send_im` or a silence tool skip automatic delivery. Alarm delivery outcomes appear in the alarm history.
+Assistant text from alarms, DSH scheduled tasks, and external inbox threshold wakes stays in DSH by default. To notify the user, have the agent call `set_im_reply_delivery({ enabled: true })` before writing the update. Each subsequent completed assistant message is sent as it is produced. Call it with `enabled: false` to mute the rest of the turn. Direct IM turns start enabled and keep the originating chat's presentation settings. Reopening delivery only applies to subsequent text.
+
+Choose the proactive recipient under **General settings → Automatic delivery settings**. Automatic selection sends when exactly one internal direct chat is eligible. You can also pin a recipient or keep replies in DSH. Other automated turns, such as restart recovery and webhooks, continue to deliver completed final replies. Alarm delivery outcomes appear in the alarm history.
 
 Replies to inbound internal messages go to the originating IM chat. Use the authorized `send_im` tool for explicit delivery from manual DSH turns or other conversations. AI Office retains its independent task protocol.
 

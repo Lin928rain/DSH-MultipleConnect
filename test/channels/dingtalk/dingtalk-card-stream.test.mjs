@@ -78,6 +78,19 @@ function createStream(api, options = {}) {
   });
 }
 
+test('closing a reply card uses already delivered text instead of its throttled draft', async () => {
+  const { api, calls } = fixture();
+  const time = scheduler();
+  const stream = createStream(api, { ...time, updateIntervalMs: 10 });
+  await stream.start('placeholder');
+  stream.push('visible reply', { reply: true });
+  await time.advance(10);
+  stream.push('buffered text', { reply: true });
+  await stream.finishVisibleReply();
+  assert.deepEqual(calls.update.map(({ text }) => text), ['visible reply']);
+  assert.deepEqual(calls.finish.map(({ text }) => text), ['visible reply']);
+});
+
 test('finish waits for an in-flight update and discards stale pending progress', async () => {
   const activeUpdate = deferred();
   const fixtureValue = fixture({

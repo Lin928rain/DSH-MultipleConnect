@@ -214,6 +214,8 @@ export class VerifiedFeishuChannel {
     }
 
     const cards = [];
+    const keptCards = new Set();
+    const replyCards = new Set();
     let activeCard = null;
     let rotating = false;
     let awaitingPresentation = false;
@@ -236,6 +238,8 @@ export class VerifiedFeishuChannel {
       // failed writes have not delivered any text that can be deduplicated.
       let activeView = lastContent;
       let activeTextPrefix = null;
+      let visibleReply = '';
+      let replyPaused = false;
       // issue #86：独立交互消息（提问/审批）落在占位卡下方后，最终答案不得
       // 回写旧卡。rotate() 把旧卡定格为「过程记录 + 指引行」并标记换卡态；
       // 下一次 setContent（过程更新或最终答案）才创建新卡——新卡必然创建于
@@ -248,6 +252,7 @@ export class VerifiedFeishuChannel {
         activeCard = await this.#createStreamCard(chatId, options);
         activeView = this.#initialText;
         activeTextPrefix = null;
+        visibleReply = '';
         cards.push(activeCard);
         rotating = false;
         return activeCard;
@@ -299,9 +304,27 @@ export class VerifiedFeishuChannel {
         abort: () => enqueue(async () => {
           // 静默收尾：撤回本轮全部流式卡片（含占位卡），终稿不再写入。
           aborted = true;
-          for (const card of cards) await this.#recall(card.messageId);
+          for (const card of cards) if (!keptCards.has(card)) await this.#recall(card.messageId);
+        }),
+        pauseReply: () => enqueue(async () => {
+          replyPaused = true;
+          for (const card of replyCards) keptCards.add(card);
+          const hadActiveCard = !rotating;
+          rotating = true;
+          frozenContent = null;
+          if (hadActiveCard) {
+            if (visibleReply) {
+              if (activeView !== visibleReply) await this.#updateStreamCard(activeCard, streamPreview(visibleReply));
+              await this.#finishStreamCard(activeCard);
+            } else {
+              await this.#recall(activeCard.messageId);
+              cards.pop();
+            }
+          }
         }),
         setContent: (content, { transient = false } = {}) => enqueue(async () => {
+          if (replyPaused && transient) return;
+          replyPaused = false;
           const next = String(content ?? '') || '…';
           // Retain the latest snapshot even if it is a replay or a held write.
           lastContent = next;
@@ -312,6 +335,10 @@ export class VerifiedFeishuChannel {
           const card = await ensureActiveCard();
           await this.#updateStreamCard(card, streamPreview(visible));
           activeView = visible;
+          if (!transient) {
+            replyCards.add(card);
+            visibleReply = shownPrefixOf(visible);
+          }
           const previousPrefix = frozenContent !== null && next.startsWith(frozenContent)
             ? frozenContent
             : '';
@@ -321,7 +348,7 @@ export class VerifiedFeishuChannel {
 
       await input.markdown(controller);
       await enqueue(async () => {
-        if (aborted) return; // 静默轮：卡片已撤回，不写终稿。
+        if (aborted || replyPaused) return;
         // 终稿强制解除挂起：异常路径下呈现通知缺失时仍可收尾。
         awaitingPresentation = false;
         // Recompute from the final snapshot, including an empty delta, rather
@@ -339,13 +366,13 @@ export class VerifiedFeishuChannel {
         }
       });
       return {
-        messageId: cards[0].messageId,
+        messageId: cards[0]?.messageId,
         providerMessageIds: cards.map((card) => card.messageId),
       };
     } catch (error) {
       // Preserve the existing provider-error fallback contract: the bridge
       // resends the completed answer, so remove any cards it would duplicate.
-      for (const card of cards) await this.#recall(card.messageId);
+      for (const card of cards) if (!keptCards.has(card)) await this.#recall(card.messageId);
       throw error;
     }
   }

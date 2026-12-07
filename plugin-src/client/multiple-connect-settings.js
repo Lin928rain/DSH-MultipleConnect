@@ -364,7 +364,7 @@ function WakeDeliverySettings({ rpc }) {
   const choiceLabel = (choice) => [choice.channel, choice.botId, choice.name || choice.conversationId].join(' · ');
   return h('form', { onSubmit: submit, className: 'dim-globalSection dim-connectForm', 'aria-busy': busy },
     h('p', { className: 'dim-connectHint' },
-      localizeText('闹钟、定时任务、重启恢复和外连提醒等触发的主对话回复，可以自动发到一个内连私聊。自动选择仅在符合条件的私聊只有一个时发送。')),
+      localizeText('闹钟、定时任务和外连提醒默认仅在 DSH 回复。Agent 开启本轮投递后，正文会发到这里选定的内连私聊。自动选择仅在符合条件的私聊只有一个时发送。')),
     status && field(localizeText('主动投递收件人'),
       h('select', { value, disabled: busy, onChange: (event) => setValue(event.target.value) },
         h('option', { value: 'automatic' }, localizeText('自动选择唯一符合条件的私聊')),

@@ -183,6 +183,7 @@ export class WecomAppCallbackServer {
       streamId,
       msgid: msgid ?? null,
       content: '',
+      servedContent: '',
       finished: false,
       error: null,
       refreshes: 0,
@@ -204,6 +205,13 @@ export class WecomAppCallbackServer {
     stream.content = replace ? String(chunk ?? '') : stream.content + String(chunk ?? '');
     stream.updatedAt = Date.now();
     return true;
+  }
+
+  discardPendingStreamText(streamId) {
+    const stream = this.#streams.get(streamId);
+    if (!stream || stream.finished) return '';
+    stream.content = stream.servedContent;
+    return stream.content;
   }
 
   finishStream(streamId, { error } = {}) {
@@ -384,6 +392,7 @@ export class WecomAppCallbackServer {
         return;
       }
       stream.refreshes += 1;
+      stream.servedContent = snapshot.content;
       stream.updatedAt = Date.now();
       this.#replyEncrypted(route, envelope, response, {
         msgtype: 'stream',
@@ -398,6 +407,7 @@ export class WecomAppCallbackServer {
     if (retryStreamId) {
       const snapshot = this.streamSnapshot(retryStreamId);
       if (snapshot) {
+        this.#streams.get(retryStreamId).servedContent = snapshot.content;
         this.#replyEncrypted(route, envelope, response, { msgtype: 'stream', stream: snapshot });
         return;
       }

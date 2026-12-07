@@ -83,8 +83,7 @@ export async function apply(ctx: Context, integration: {
   dataDir?: string;
   currentMain?: () => Promise<string | undefined>;
   isMain?: (sessionId: string) => boolean;
-  deliverReply?: WakeDriverDeps["deliverReply"];
-  isInboxNotification?: WakeDriverDeps["isInboxNotification"];
+  deliveryNote?: WakeDriverDeps["deliveryNote"];
   archived?: (sessionId: string) => boolean;
 } = {}): Promise<() => Promise<void>> {
   ctx.logger.info("dsh-proactive: applying (trace).");
@@ -166,14 +165,13 @@ export async function apply(ctx: Context, integration: {
     // Access is defensive: the cordis augmentation for sessionPersistence only
     // exists when dsh-session-persistence types are loaded into the profile.
     sessionPersistence: persistenceService,
+    deliveryNote: integration.deliveryNote,
     workspaces,
     presetTargets,
     agentPresets: presetsService,
     modelSelection: () => currentModelSelection(ctx),
     store,
     config,
-    deliverReply: integration.deliverReply,
-    isInboxNotification: integration.isInboxNotification,
     log: (level, message) => ctx.logger[level](message)
   });
 

@@ -224,7 +224,7 @@ export function createMultipleConnect(ctx, config, deliveryService, {
   const notificationPrefix = `multiple-connect-${instanceId}-`;
   const isInboxNotification = (id) => typeof id === 'string' && id.startsWith(notificationPrefix)
     && /^\d+$/u.test(id.slice(notificationPrefix.length));
-  const closeTriggeredDelivery = installTriggeredReplyDelivery(ctx, {
+  const triggeredDelivery = installTriggeredReplyDelivery(ctx, {
     main, wakeDelivery, isInboxNotification, logger,
   });
   let pending;
@@ -266,7 +266,7 @@ export function createMultipleConnect(ctx, config, deliveryService, {
   void kick();
 
   const api = {
-    main, store, storage, kick, wakeDelivery, isInboxNotification,
+    main, store, storage, kick, wakeDelivery, isInboxNotification, triggeredDelivery,
     provider: (botId) => providers.get(botId),
     async listChats(botId, { before, query = '', kind = '' }) {
       const provider = providers.get(botId);
@@ -328,7 +328,7 @@ export function createMultipleConnect(ctx, config, deliveryService, {
       unbindDeliverySuggestions?.();
       clearInterval(timer);
       unwatch?.();
-      await closeTriggeredDelivery();
+      await triggeredDelivery.close();
       await pending;
       await storage.close();
       store.close();

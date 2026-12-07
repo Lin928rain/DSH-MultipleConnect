@@ -1,4 +1,5 @@
 import { AssistantTextAccumulator, accumulateFinalAssistantText } from './harness-client.mjs';
+import { isAssistantTextEvent, replyDeliveryChange } from './reply-delivery.mjs';
 
 export const MAX_DEFERRED_PER_KEY = 4;
 
@@ -47,8 +48,21 @@ export function extractCompletedTurnAnswer(entries, { turn, finalAnswerOnly = fa
   function turnAnswer(turnEnd) {
     const accumulator = new AssistantTextAccumulator();
     let interrupted = false;
+    let deliveryEnabled = true;
+    let activeTurn = null;
     for (const event of events) {
-      if (event.seq > turnEnd.seq || event.data?.turn !== turnEnd.data.turn) continue;
+      if (event.seq > turnEnd.seq) break;
+      if (event.type === 'turn/start') activeTurn = event.data?.turn;
+      if (event.type === 'turn/end') activeTurn = null;
+      const enabled = replyDeliveryChange(event);
+      if (enabled !== undefined) {
+        if ((event.data?.turn ?? activeTurn) !== turnEnd.data.turn) continue;
+        deliveryEnabled = enabled;
+        if (!enabled) accumulator.clear();
+        continue;
+      }
+      if (event.data?.turn !== turnEnd.data.turn) continue;
+      if (!deliveryEnabled && isAssistantTextEvent(event)) continue;
       if (finalAnswerOnly === true) {
         accumulateFinalAssistantText(accumulator, event);
       } else if (event.type === 'assistant/chunk' && event.data?.chunk?.type === 'text-delta') {

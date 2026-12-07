@@ -60,7 +60,7 @@ export function installNoReplyTool(ctx) {
   ctx.systemPrompt.section({
     name: 'dsh-im:no-reply',
     order: 118,
-    text: 'When no IM reply should be sent, end the turn with no_reply as your final action and no chat text (your work tools may come first). This covers answering a dsh-im message you do not want to reply to, and a proactive wake on an IM-connected session where you did work but no user message is needed (the work stays in context). If the host also offers a reclaim tool for the "nothing to do" case, prefer that one for reclaiming the turn; no_reply keeps your work in context.',
+    text: 'When no IM reply should be sent, use no_reply as your final action to conclude the turn silently. Your work stays in context. Scheduled and external inbox threshold wakes already keep assistant text in DSH by default. If the host offers a reclaim tool for the "nothing to do" case, use that tool to reclaim the turn.',
   });
   return true;
 }
