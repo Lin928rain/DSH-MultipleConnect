@@ -677,7 +677,7 @@ export class BotWorkspaceStore {
         [id]: { ...(this.#deliveryTargets[id] ?? {}), [targetId]: stored },
       };
       const nextVersion = Math.max(this.#version, DELIVERY_DOCUMENT_VERSION);
-      await this.#persist(this.#contextEnhancement, next, nextVersion);
+      await this.#persist({ deliveryTargets: next, version: nextVersion });
       this.#deliveryTargets = next;
       this.#version = nextVersion;
       return publicDeliveryTarget(stored, { targetId });
@@ -703,7 +703,7 @@ export class BotWorkspaceStore {
         [id]: { ...this.#deliveryTargets[id], [targetKey]: nextStored },
       };
       const nextVersion = Math.max(this.#version, DELIVERY_DOCUMENT_VERSION);
-      await this.#persist(this.#contextEnhancement, next, nextVersion);
+      await this.#persist({ deliveryTargets: next, version: nextVersion });
       this.#deliveryTargets = next;
       this.#version = nextVersion;
       return publicDeliveryTarget(nextStored, { targetId: targetKey });
@@ -724,7 +724,7 @@ export class BotWorkspaceStore {
       if (Object.keys(botTargets).length > 0) next[id] = botTargets;
       else delete next[id];
       const nextVersion = Math.max(this.#version, DELIVERY_DOCUMENT_VERSION);
-      await this.#persist(this.#contextEnhancement, next, nextVersion);
+      await this.#persist({ deliveryTargets: next, version: nextVersion });
       this.#deliveryTargets = next;
       this.#version = nextVersion;
       return true;
@@ -750,7 +750,7 @@ export class BotWorkspaceStore {
         ...this.#deliveryTargets,
         [id]: { ...this.#deliveryTargets[id], [targetKey]: nextStored },
       };
-      await this.#persist(this.#contextEnhancement, next, CURRENT_DOCUMENT_VERSION);
+      await this.#persist({ deliveryTargets: next, version: CURRENT_DOCUMENT_VERSION });
       this.#deliveryTargets = next;
       this.#version = CURRENT_DOCUMENT_VERSION;
       return conversationKey !== null;
@@ -815,12 +815,7 @@ export class BotWorkspaceStore {
           ? Math.max(this.#version, DELIVERY_DOCUMENT_VERSION)
           : this.#version;
         try {
-          await this.#persist(
-            this.#contextEnhancement,
-            this.#deliveryTargets,
-            nextVersion,
-            nextAccessPolicies,
-          );
+          await this.#persist({ version: nextVersion, accessPolicies: nextAccessPolicies });
         } catch (error) {
           if (createsBot) {
             delete this.#workspaces[id];
@@ -975,8 +970,7 @@ export class BotWorkspaceStore {
       const next = { ...this.#aliases };
       if (alias) next[id] = alias;
       else delete next[id];
-      await this.#persist(this.#contextEnhancement, this.#deliveryTargets,
-        this.#version, this.#accessPolicies, next);
+      await this.#persist({ aliases: next });
       this.#aliases = next;
       return alias;
     });
@@ -999,8 +993,7 @@ export class BotWorkspaceStore {
       if (mode === this.#defaultBusyMessageMode()) delete next[id];
       else next[id] = mode;
       // Publish only after the same atomic write used by the other bot settings.
-      await this.#persist(this.#contextEnhancement, this.#deliveryTargets,
-        this.#version, this.#accessPolicies, this.#aliases, this.#conversationWorkspaces, next);
+      await this.#persist({ busyMessageModes: next });
       this.#busyMessageModes = next;
       return mode;
     });
@@ -1018,7 +1011,7 @@ export class BotWorkspaceStore {
       }
       const next = { ...this.#contextEnhancement, [id]: config };
       // Messages keep the previous committed snapshot until rename succeeds.
-      await this.#persist(next);
+      await this.#persist({ contextEnhancement: next });
       this.#contextEnhancement = next;
       return config;
     });
@@ -1043,11 +1036,7 @@ export class BotWorkspaceStore {
       if (section) next[id] = section;
       else delete next[id];
       // Messages keep the previous committed snapshot until rename succeeds.
-      // #persist takes the document sections positionally; humanize is the
-      // LAST slot (upstream's seven, then the fork's eighth) — every earlier
-      // argument must stay undefined so the caller's own sections survive.
-      await this.#persist(undefined, undefined, undefined, undefined, undefined,
-        undefined, undefined, next);
+      await this.#persist({ humanize: next });
       this.#humanize = next;
       return section ? { ...section } : null;
     });
@@ -1065,14 +1054,10 @@ export class BotWorkspaceStore {
       }
       const next = { ...this.#accessPolicies, [id]: policy };
       // Inbound messages keep the previous committed snapshot until rename succeeds.
-      await this.#persist(
-        this.#contextEnhancement,
-        this.#deliveryTargets,
-        Math.max(this.#version, DELIVERY_DOCUMENT_VERSION),
-        next,
-      );
+      const version = Math.max(this.#version, DELIVERY_DOCUMENT_VERSION);
+      await this.#persist({ accessPolicies: next, version });
       this.#accessPolicies = next;
-      this.#version = Math.max(this.#version, DELIVERY_DOCUMENT_VERSION);
+      this.#version = version;
       return policy;
     });
   }
@@ -1512,20 +1497,19 @@ export class BotWorkspaceStore {
     return queued;
   }
 
-  async #persist(
+  async #persist({
     contextEnhancement = this.#contextEnhancement,
     deliveryTargets = this.#deliveryTargets,
     version = this.#version,
     accessPolicies = this.#accessPolicies,
     aliases = this.#aliases,
-    conversationWorkspaces = this.#conversationWorkspaces,
     busyMessageModes = this.#busyMessageModes,
     humanize = this.#humanize,
-  ) {
+  } = {}) {
     await writeStoredDocument(this.#path, storedDocument({
       version,
       workspaces: this.#workspaces,
-      conversationWorkspaces,
+      conversationWorkspaces: this.#conversationWorkspaces,
       agentPresets: this.#agentPresets,
       models: this.#models,
       contextEnhancement,
