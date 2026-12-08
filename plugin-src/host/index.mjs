@@ -274,7 +274,7 @@ export function createImHostPlugin(internals = {}) {
     const installChannelTools = (toolCtx) => {
       installOutboundArtifactTool(toolCtx);
       installNoReplyTool(toolCtx);
-      installReplyDeliveryTool(toolCtx, (session) => replyDeliveryTurnKind(ctx.root ?? ctx, session, runtime));
+      installReplyDeliveryTool(toolCtx, (session) => replyDeliveryTurnKind(ctx.root ?? ctx, session, runtime), runtime);
       if (config.messageBreak !== false) installMessageBreakTool(toolCtx);
       if (config.imSendTool !== false) {
         installImSendTool(toolCtx, { send: imSend('send'), sendAttachment: imSend('sendAttachment') });

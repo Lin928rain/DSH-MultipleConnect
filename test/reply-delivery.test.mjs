@@ -89,3 +89,46 @@ test('the tool accepts an active main wake or a claimed direct IM turn', async (
     outboundArtifactRegistry.disposeSession(direct);
   }
 });
+
+test('the admitted main wake message tells the agent to enable IM delivery before replying', async () => {
+  const message = (id, source, text) => ({ id, source, content: [{ type: 'text', text }] });
+  const schedule = message('schedule', { kind: 'schedule' }, 'Send the report');
+  const alarm = message('alarm', { kind: 'plugin:dsh-proactive', form: 'notice' }, '[dsh-proactive wake report once]');
+  const threshold = message('threshold', { kind: 'user', rpcId: 'inbox-notice' }, '收到 2 条新消息');
+  const interactive = message('manual', { kind: 'user', rpcId: 'desktop' }, threshold.content[0].text);
+  const change = message('change', { kind: 'schedule' }, '[SCHEDULE CHANGE]\nTask edited');
+  const main = { current: () => ({ sessionId: 'main' }) };
+  let preStep;
+  installReplyDeliveryTool({
+    tools: { register() {} },
+    on(event, handler, options) {
+      assert.equal(event, 'agent/pre-step');
+      assert.deepEqual(options, { global: true });
+      preStep = handler;
+    },
+  }, () => 'wake', { main, isInboxNotification: (id) => id === 'inbox-notice' });
+  const admit = (decision, id = 'main') => preStep({ agent: { session: { id } } }, async () => decision);
+
+  for (const wake of [schedule, alarm, threshold]) {
+    const original = { kind: 'enter', messages: [wake] };
+    const { messages: [admitted] } = await admit(original);
+    assert.equal(admitted.id, wake.id);
+    assert.equal(admitted.source, wake.source);
+    assert.equal(admitted.content[0], wake.content[0]);
+    assert.equal(wake.content.length, 1);
+    assert.equal(admitted.content[1].text.trim(), '如果本轮需要通知用户，请先`set_im_reply_delivery({"enabled":true})`，再输出要发送的内容。');
+    assert.equal(await admit(original, 'other'), original);
+  }
+
+  const { messages } = await admit({ kind: 'enter', messages: [schedule, threshold] });
+  assert.equal(messages[0], schedule);
+  assert.equal(messages[1].content.length, 2);
+  for (const original of [
+    { kind: 'reject' },
+    { kind: 'enter', messages: [change] },
+    { kind: 'enter', messages: [interactive] },
+    { kind: 'enter', messages: [schedule, interactive] },
+  ]) {
+    assert.equal(await admit(original), original);
+  }
+});
