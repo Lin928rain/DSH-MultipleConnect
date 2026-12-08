@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
 import { chmod, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -427,8 +429,13 @@ test('post-install verification stays bound to the original home and profile', a
       environment.eligible = false;
     } });
     await f.submit();
-    const statePath = join(await f.directory(), 'state.json');
-    const result = await waitForJob({ status: async () => ({ job: JSON.parse(await readFile(statePath, 'utf8')) }) }, 'failed');
+    const directory = await f.directory();
+    const result = await waitForJob({
+      async status() {
+        if ((await readdir(directory)).includes('install.lock')) return {};
+        return { job: JSON.parse(await readFile(join(directory, 'state.json'), 'utf8')) };
+      },
+    }, 'failed');
     assert.equal(result.job.message, 'installation-changed', field);
   }
 });
@@ -441,6 +448,37 @@ test('a correct target version from a changed installation source does not pass 
   } });
   await f.submit();
   assert.equal((await waitForJob(f.service, 'failed')).job.message, 'verify-failed');
+});
+
+test('a temporarily busy Windows job record is replaced without losing the update outcome', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const f = await fixture(t);
+  const rename = fs.rename;
+  let blockedState;
+  let retrySucceeded = false;
+  const renameMock = t.mock.method(fs, 'rename', async (source, destination) => {
+    if (destination.startsWith(f.homeDir) && destination.endsWith('state.json')) {
+      const { state } = JSON.parse(await readFile(source, 'utf8'));
+      if (state === 'restart-required' && !blockedState) {
+        blockedState = JSON.parse(await readFile(destination, 'utf8')).state;
+        throw Object.assign(new Error('simulated sharing violation'), { code: 'EPERM' });
+      }
+      if (state === 'restart-required') retrySucceeded = true;
+    }
+    return rename(source, destination);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    renameMock.mock.restore();
+    syncBuiltinESMExports();
+  });
+
+  await f.submit();
+  const result = await waitForJob(f.service, 'restart-required');
+  assert.equal(result.job.message, null);
+  assert.equal(blockedState, 'verifying');
+  assert.equal(retrySucceeded, true);
 });
 
 test('a runtime rejection of the confirmed installation snapshot is persisted as a failure', async (t) => {

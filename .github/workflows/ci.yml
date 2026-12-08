@@ -52,3 +52,10 @@ jobs:
           test/conversation-workspace-races.test.mjs
           test/conversation-workspace-switch-order.test.mjs
           test/conversation-workspace-bind-recovery.test.mjs
+
+      - name: Check Windows portability and channel regressions
+        run: >-
+          node --test test/channels/shared/i18n.test.mjs
+          test/humanize-settings.test.mjs test/image-input.test.mjs
+          test/update-service.test.mjs test/channels/feishu/bridge.test.mjs
+          test/channels/wecom/bridge.test.mjs

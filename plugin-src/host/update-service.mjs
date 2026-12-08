@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import semver from 'semver';
 
 import manifest from '../../package.json' with { type: 'json' };
@@ -12,6 +13,8 @@ const JOB_STATES = new Set([...ACTIVE_STATES, 'restart-required', 'completed', '
 const MAX_METADATA_BYTES = 256 * 1024;
 const SNAPSHOT_FILES = ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'];
 const NO_LOCK = Symbol('no update lock');
+const STATE_REPLACE_DELAYS_MS = [7, 19, 37, 73, 149];
+const updateFileLocks = {};
 
 export function updateError(code) {
   return Object.assign(new Error(code), { code });
@@ -86,18 +89,31 @@ async function readJson(path, missing = null) {
   }
 }
 
-async function writeJson(path, value) {
-  const temporary = `${path}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
-    await rename(temporary, path);
-  } catch {
-    throw updateError('state-unavailable');
-  } finally {
-    await unlink(temporary).catch((error) => {
-      if (error.code !== 'ENOENT') throw updateError('state-unavailable');
-    });
-  }
+function writeJson(path, value) {
+  return withSessionBindingLock(updateFileLocks, path, async () => {
+    const temporary = `${path}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          await rename(temporary, path);
+          break;
+        } catch (error) {
+          // Windows may temporarily refuse to replace a file held open by another process.
+          const retryDelay = STATE_REPLACE_DELAYS_MS[attempt];
+          if (process.platform !== 'win32' || retryDelay === undefined
+            || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
+          await delay(retryDelay);
+        }
+      }
+    } catch {
+      throw updateError('state-unavailable');
+    } finally {
+      await unlink(temporary).catch((error) => {
+        if (error.code !== 'ENOENT') throw updateError('state-unavailable');
+      });
+    }
+  });
 }
 
 function processAlive(pid) {
@@ -147,8 +163,11 @@ export function createUpdateService({
     // A failed final write must not make this Host display the old "installing"
     // record forever. Keep the lock and expose the outcome we actually observed.
     if (unsavedJob?.statePath === paths.state) return unsavedJob.job;
-    let job = await readJson(paths.state);
-    const lock = await readJson(paths.lock, NO_LOCK);
+    const { job: savedJob, lock } = await withSessionBindingLock(updateFileLocks, paths.state, async () => ({
+      job: await readJson(paths.state),
+      lock: await readJson(paths.lock, NO_LOCK),
+    }));
+    let job = savedJob;
     if (!job) {
       if (lock !== NO_LOCK) {
         return { id: 'locked', state: 'interrupted', message: 'recovery-required', targetVersion: null };
@@ -255,8 +274,10 @@ export function createUpdateService({
   }
 
   async function releaseLock(paths, id) {
-    const lock = await readJson(paths.lock);
-    if (lock?.id === id) await unlink(paths.lock);
+    await withSessionBindingLock(updateFileLocks, paths.state, async () => {
+      const lock = await readJson(paths.lock);
+      if (lock?.id === id) await unlink(paths.lock);
+    });
   }
 
   async function backupProfile(environment, paths, job) {
@@ -348,13 +369,15 @@ export function createUpdateService({
       let locked = false;
       try {
         await mkdir(paths.directory, { recursive: true, mode: 0o700 });
-        const lock = await open(paths.lock, 'wx', 0o600);
-        locked = true;
-        try {
-          await lock.writeFile(JSON.stringify({ id: job.id, pid: process.pid, startedAt: now() }));
-        } finally {
-          await lock.close();
-        }
+        await withSessionBindingLock(updateFileLocks, paths.state, async () => {
+          const lock = await open(paths.lock, 'wx', 0o600);
+          locked = true;
+          try {
+            await lock.writeFile(JSON.stringify({ id: job.id, pid: process.pid, startedAt: now() }));
+          } finally {
+            await lock.close();
+          }
+        });
         const currentRelease = await fetchNpmRelease(fetchImpl, checkTimeoutMs);
         if (JSON.stringify(currentRelease) !== JSON.stringify(confirmation.release)) throw updateError('check-expired');
         environment = await runtime.inspect({ preflight: true });

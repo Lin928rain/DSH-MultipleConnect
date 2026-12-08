@@ -636,7 +636,13 @@ test('Enterprise WeChat final frames discard progress while preserving the answe
       ],
       answer: '完整回答', expected: '完整回答',
     },
-    { name: 'empty answer', updates: [], answer: '', expected: '任务已完成，但没有生成可显示的文本。' },
+    { name: 'suppressed reply closes the stream silently', updates: [], answer: '', expected: '' },
+    {
+      name: 'completed turn without text keeps the Harness notice',
+      updates: [],
+      answer: '本轮处理已结束，没有文本回复。',
+      expected: '本轮处理已结束，没有文本回复。',
+    },
     {
       name: 'literal think tags in answer', updates: [],
       answer: '示例：`<think>正在整理结果…</think>` 是正文。',

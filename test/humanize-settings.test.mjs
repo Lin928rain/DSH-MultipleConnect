@@ -97,8 +97,10 @@ test('HumanizeSettingsStore persists atomically with restrictive permissions', a
     const persisted = JSON.parse(await readFile(path, 'utf8'));
     assert.equal(persisted.sendDelay.enabled, true);
     assert.equal(persisted.typingIndicator, 'continuous');
-    const { mode } = await stat(path);
-    assert.equal(mode & 0o077, 0, 'settings file is private to the owner');
+    if (process.platform !== 'win32') {
+      const { mode } = await stat(path);
+      assert.equal(mode & 0o077, 0, 'settings file is private to the owner');
+    }
 
     // A reload picks up the persisted values.
     const reloaded = new HumanizeSettingsStore(path);
