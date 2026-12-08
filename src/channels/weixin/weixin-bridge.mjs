@@ -1,4 +1,4 @@
-import { captureExternal, isMultipleConnectSessionCommand, managedInboxInput } from '../shared/multiple-connect.mjs';
+import { managedInboxInput, routeInboundMessage } from '../shared/multiple-connect.mjs';
 import { BusyMessageDispatcher, canAutomaticallySteer } from '../shared/busy-message-dispatcher.mjs';
 import { createDeferredDeliveryCoordinator, deferredOutcomeText } from '../shared/deferred-delivery-coordinator.mjs';
 import {
@@ -429,22 +429,28 @@ export class WeixinHarnessBridge {
     if (!messageId || !sender || this.#state.hasSeen(messageId)
       || this.#acceptedMessageIds.has(messageId)) return Promise.resolve();
     const commandText = nonEmptyString(extractWeixinText(message)) ?? '';
-    const access = this.#accessPolicy
-      ? evaluateInboundAccess(this.#accessPolicy, {
-          conversationType: 'direct',
-          senderIds: sender,
-          text: commandText,
-          hasImages: hasWeixinImageItems(message),
-          hasFiles: hasWeixinFileItems(message),
-        })
-      : sender === this.#ownerUserId
-        ? { allowed: true, reason: 'legacy-owner' }
-        : { allowed: false, reason: 'sender-not-allowed' };
-    if (!access.allowed) {
-      if (this.#harness?.multipleConnect?.mode(sender) === 'external') return Promise.resolve();
+    const ingress = routeInboundMessage(this.#harness, {
+      conversationId: sender,
+      addressed: true,
+      commandText,
+      access: () => this.#accessPolicy
+        ? evaluateInboundAccess(this.#accessPolicy, {
+            conversationType: 'direct',
+            senderIds: sender,
+            text: commandText,
+            hasImages: hasWeixinImageItems(message),
+            hasFiles: hasWeixinFileItems(message),
+          })
+        : sender === this.#ownerUserId
+          ? { allowed: true, reason: 'legacy-owner' }
+          : { allowed: false, reason: 'sender-not-allowed' },
+      envelope: () => weixinInboxRecord(message, sender, messageId),
+    });
+    if (ingress.kind === 'denied') {
       this.#acceptedMessageIds.set(messageId, null);
-      return this.#finishAccessDecision(messageId, sender, message, access);
+      return this.#finishAccessDecision(messageId, sender, message, ingress.decision);
     }
+    if (ingress.kind === 'ignore' && !ingress.record) return Promise.resolve();
     // Capture through the *source* entry point, not the bare config snapshot:
     // the enhancement that renders the user message is read back from this map
     // at prompt time, and a rendered `sentAt` selection needs the factory that
@@ -471,8 +477,7 @@ export class WeixinHarnessBridge {
       seq: message.seq,
       messageTimeMs: message.create_time_ms ?? weixinMessageTimestampMs(messageId),
     }).catch((error) => this.#logger.warn?.('[dsh-weixin] failed to persist conversation context:', error));
-    if (captureExternal(this.#harness, () => weixinInboxRecord(message, sender, messageId))
-      || isMultipleConnectSessionCommand(this.#harness, commandText)) {
+    if (ingress.kind === 'ignore') {
       this.#acceptedMessageIds.delete(messageId);
       return Promise.resolve();
     }

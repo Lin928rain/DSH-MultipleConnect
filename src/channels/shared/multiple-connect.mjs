@@ -33,6 +33,26 @@ export function captureExternal(harness, envelope) {
   return connection.receive(message) !== 'internal';
 }
 
+export function routeInboundMessage(harness, { conversationId, addressed, access, envelope, commandText }) {
+  const connection = harness?.multipleConnect;
+  if (!connection && !addressed) return { kind: 'continue' };
+
+  // The inbox may retain unaddressed messages, subject to the same access policy.
+  const decision = access();
+  if (!decision?.allowed) {
+    return addressed && connection?.mode(conversationId) !== 'external'
+      ? { kind: 'denied', decision } : { kind: 'ignore' };
+  }
+  if (!connection) return { kind: 'continue' };
+
+  const record = envelope();
+  if (captureExternal(harness, record) || !addressed || isMultipleConnectSessionCommand(harness, commandText)) {
+    // Adapters can refresh native reply information for accepted inbox-only events.
+    return { kind: 'ignore', record };
+  }
+  return { kind: 'continue', record };
+}
+
 // The model sees the same identifiers and attachment inventory as the inbox tool.
 // Native loaders stay behind the explicitly requested attachment operation.
 export function inboxPrompt(message, botId) {

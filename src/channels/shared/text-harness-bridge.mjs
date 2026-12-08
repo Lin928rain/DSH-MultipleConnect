@@ -1,5 +1,5 @@
 import { setTimeout as wait } from 'node:timers/promises';
-import { captureExternal, isMultipleConnectSessionCommand, managedInboxInput } from './multiple-connect.mjs';
+import { managedInboxInput, routeInboundMessage } from './multiple-connect.mjs';
 import { BusyMessageDispatcher, canAutomaticallySteer } from './busy-message-dispatcher.mjs';
 import { randomUUID } from 'node:crypto';
 
@@ -285,49 +285,46 @@ export class TextHarnessBridge {
       this.#acceptedMessageIds.set(messageId, null);
       return this.#finishLocalMessage(normalized, messageId, null);
     }
-    if (this.#accessPolicy || accessDecision) {
-      const hasImages = hasInboundImages(normalized);
-      const hasFiles = hasInboundFiles(normalized);
-      const decision = accessDecision ?? evaluateInboundAccess(this.#accessPolicy, {
+    const commandText = controlTextOf(normalized);
+    const ingress = routeInboundMessage(this.#harness, {
+      conversationId,
+      addressed: kind !== 'group' || Boolean(normalized.addressed),
+      commandText,
+      access: () => accessDecision ?? evaluateInboundAccess(this.#accessPolicy, {
         conversationType: kind,
         senderIds: [senderId, cleanText(normalized.senderAlternateId)].filter(Boolean),
-        // The same control text the command runner below parses. A channel may
-        // decorate `content` for the model (email prepends the mail headers), and
-        // a decorated body never looks like a command — so reading `content` here
-        // recognized no command at all and skipped the command-permission gate.
-        text: controlTextOf(normalized),
-        hasImages,
-        hasFiles,
-      });
-      if (!decision.allowed) {
-        if (this.#harness?.multipleConnect?.mode(conversationId) === 'external' || kind === 'group' && !normalized.addressed) return Promise.resolve();
-        this.#status.messagesRejected += 1;
-        this.#status.lastRejectedAt = new Date().toISOString();
-        // Mark policy denials so a webhook replay cannot repeat local work or
-        // a command-permission notice.
-        this.#acceptedMessageIds.set(messageId, null);
-        return this.#finishLocalMessage(
-          normalized,
-          messageId,
-          decision.reason === 'command-not-allowed'
-            ? t(COMMAND_PERMISSION_DENIED_MESSAGE)
-            : null,
-          { recordReceived: decision.reason === 'command-not-allowed' },
-        );
-      }
+        // Use the command runner's control text. Channels like email decorate the model input.
+        text: commandText,
+        hasImages: hasInboundImages(normalized),
+        hasFiles: hasInboundFiles(normalized),
+      }),
+      envelope: () => {
+        const source = normalized.contextSource?.();
+        return {
+          messageId, conversationId, senderId, kind, text: normalized.text ?? normalized.content,
+          chatName: source?.conversationTitle ?? (kind === 'direct' ? source?.senderName : undefined),
+          replyTo: normalized.replyTo,
+          attachments: [...(normalized.images ?? []).map((item) => ({ ...item, type: 'image' })), ...(normalized.files ?? [])],
+          ...normalized.inbox,
+        };
+      },
+    });
+    if (ingress.kind === 'ignore') return Promise.resolve();
+    if (ingress.kind === 'denied') {
+      this.#status.messagesRejected += 1;
+      this.#status.lastRejectedAt = new Date().toISOString();
+      // Mark policy denials so a webhook replay cannot repeat local work or
+      // a command-permission notice.
+      this.#acceptedMessageIds.set(messageId, null);
+      const warnDeniedCommand = ingress.decision.reason === 'command-not-allowed';
+      return this.#finishLocalMessage(
+        normalized,
+        messageId,
+        warnDeniedCommand ? t(COMMAND_PERMISSION_DENIED_MESSAGE) : null,
+        { recordReceived: warnDeniedCommand },
+      );
     }
-    const source = this.#harness?.multipleConnect ? normalized.contextSource?.() : undefined;
-    const inboxRecord = {
-      messageId, conversationId, senderId, kind, text: normalized.text ?? normalized.content,
-      chatName: source?.conversationTitle ?? (kind === 'direct' ? source?.senderName : undefined),
-      replyTo: normalized.replyTo,
-      attachments: [...(normalized.images ?? []).map((item) => ({ ...item, type: 'image' })), ...(normalized.files ?? [])],
-      ...normalized.inbox,
-    };
-    if (captureExternal(this.#harness, inboxRecord)
-      || isMultipleConnectSessionCommand(this.#harness, controlTextOf(normalized))) return Promise.resolve();
-    if (this.#harness?.multipleConnect && kind === 'group' && !normalized.addressed) return Promise.resolve();
-    if (this.#harness?.multipleConnect && this.#descriptor.key === 'telegram') normalized.inboxRecord = inboxRecord;
+    if (ingress.record && this.#descriptor.key === 'telegram') normalized.inboxRecord = ingress.record;
     this.#acceptedMessageIds.set(messageId, contextSnapshot === undefined
       ? captureContextEnhancement(this.#contextEnhancement, message?.kind)
       : contextSnapshot);

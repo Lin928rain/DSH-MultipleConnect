@@ -68,6 +68,33 @@ function message(id, text, overrides = {}) {
   };
 }
 
+test('Weixin refreshes reply context for accepted external messages only', async () => {
+  const { state } = stateFixture();
+  const saved = [];
+  const tokens = [];
+  state.rememberContextToken = async ({ contextToken }) => { tokens.push(contextToken); };
+  const bridge = new WeixinHarnessBridge({
+    api: { sendText: async () => assert.fail('external input must not receive a reply') },
+    baseUrl: 'https://ilinkai.weixin.qq.com/',
+    token: 'host-token',
+    ownerUserId: 'owner-user',
+    state,
+    harness: {
+      ask: async () => assert.fail('external input must not start a turn'),
+      multipleConnect: {
+        mode: () => 'external',
+        receive: (record) => { saved.push(record.messageId); return 'external'; },
+      },
+    },
+  });
+
+  await bridge.accept(message('denied', 'ignored', { from_user_id: 'other-user' }));
+  await bridge.accept(message('allowed', 'in the inbox'));
+
+  assert.deepEqual(saved, ['allowed']);
+  assert.deepEqual(tokens, ['context-allowed']);
+});
+
 test('Weixin bridge sends ref_msg context to Harness but does not execute quoted commands', async () => {
   const fixture = stateFixture();
   fixture.sessions.set('p2p:owner-user', 'session-quote');

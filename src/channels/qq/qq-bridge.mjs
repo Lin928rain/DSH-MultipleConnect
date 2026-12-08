@@ -1,4 +1,4 @@
-import { captureExternal, isMultipleConnectSessionCommand, managedInboxInput } from '../shared/multiple-connect.mjs';
+import { managedInboxInput, routeInboundMessage } from '../shared/multiple-connect.mjs';
 import { fetchFileStream } from '../shared/file-download.mjs';
 import { BusyMessageDispatcher, canAutomaticallySteer } from '../shared/busy-message-dispatcher.mjs';
 import { isPermissionCommand, runPermissionCommand } from '../shared/permission-command.mjs';
@@ -588,8 +588,11 @@ export class QqHarnessBridge {
       && this.#batchInputs.status(key).phase === 'idle';
     const menuInput = numericMenu
       ? `/m pick ${this.#menus.tokenFor(key, sender)} ${commandText}` : commandText;
-    if (addressed || this.#harness?.multipleConnect) {
-      const access = this.#accessPolicy
+    const ingress = routeInboundMessage(this.#harness, {
+      conversationId: key,
+      addressed,
+      commandText,
+      access: () => this.#accessPolicy
         ? evaluateInboundAccess(this.#accessPolicy, {
             conversationType: message.kind === 'c2c' ? 'direct' : 'group',
             senderIds: sender,
@@ -600,16 +603,14 @@ export class QqHarnessBridge {
           })
         : senderAllowed(message, this.#ownerUserOpenid)
           ? { allowed: true, reason: 'legacy-owner' }
-          : { allowed: false, reason: 'sender-not-allowed' };
-      if (!access.allowed) {
-        if (!addressed || this.#harness?.multipleConnect?.mode(key) === 'external') return Promise.resolve();
-        this.#acceptedMessageIds.set(messageId, null);
-        return this.#finishAccessDecision(message, messageId, access);
-      }
+          : { allowed: false, reason: 'sender-not-allowed' },
+      envelope: () => qqInboxRecord(message, key),
+    });
+    if (ingress.kind === 'ignore') return Promise.resolve();
+    if (ingress.kind === 'denied') {
+      this.#acceptedMessageIds.set(messageId, null);
+      return this.#finishAccessDecision(message, messageId, ingress.decision);
     }
-    if (captureExternal(this.#harness, () => qqInboxRecord(message, key))
-      || isMultipleConnectSessionCommand(this.#harness, commandText)) return Promise.resolve();
-    if (this.#harness?.multipleConnect && !addressed) return Promise.resolve();
     this.#acceptedMessageIds.set(messageId, captureContextEnhancement(
       this.#contextEnhancement,
       message.kind === 'c2c' ? 'direct' : 'group',

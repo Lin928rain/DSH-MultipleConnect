@@ -1,4 +1,4 @@
-import { captureExternal, isMultipleConnectSessionCommand } from '../shared/multiple-connect.mjs';
+import { routeInboundMessage } from '../shared/multiple-connect.mjs';
 import { BusyMessageDispatcher, canAutomaticallySteer } from '../shared/busy-message-dispatcher.mjs';
 import { imageInputLimits } from '../shared/image-input-policy.mjs';
 import { imageDownloadLimitMessage } from '../shared/image-prompt.mjs';
@@ -917,24 +917,30 @@ export class WecomHarnessBridge {
     const commandMessage = wecomInboundMessage(frame, this.#client);
     const commandText = nonEmptyString(commandMessage.content) ?? '';
     const conversationType = body.chattype === 'single' ? 'direct' : 'group';
-    const access = evaluateInboundAccess(this.#accessPolicy, {
-      conversationType,
-      senderIds: senderId,
-      text: commandText,
-      hasImages: hasInboundImages(commandMessage),
-      hasFiles: hasInboundFiles(commandMessage),
-      ...(parseWecomMenu(commandText) && !hasInboundImages(commandMessage) && !hasInboundFiles(commandMessage)
-        ? { isCommand: true } : {}),
+    const hasImages = hasInboundImages(commandMessage);
+    const hasFiles = hasInboundFiles(commandMessage);
+    const ingress = routeInboundMessage(this.#harness, {
+      conversationId: key,
+      addressed: true,
+      commandText,
+      access: () => evaluateInboundAccess(this.#accessPolicy, {
+        conversationType,
+        senderIds: senderId,
+        text: commandText,
+        hasImages,
+        hasFiles,
+        ...(parseWecomMenu(commandText) && !hasImages && !hasFiles ? { isCommand: true } : {}),
+      }),
+      envelope: () => ({
+        messageId, conversationId: key, senderId, kind: conversationType, text: commandText,
+        attachments: [...(commandMessage.images ?? []), ...(commandMessage.files ?? [])],
+      }),
     });
-    if (!access.allowed) {
-      if (this.#harness?.multipleConnect?.mode(key) === 'external') return Promise.resolve();
+    if (ingress.kind === 'ignore') return Promise.resolve();
+    if (ingress.kind === 'denied') {
       this.#acceptedMessageIds.set(messageId, null);
-      return this.#finishAccessDecision(frame, messageId, chatId, access);
+      return this.#finishAccessDecision(frame, messageId, chatId, ingress.decision);
     }
-    if (captureExternal(this.#harness, () => ({
-      messageId, conversationId: key, senderId, kind: conversationType, text: commandText,
-      attachments: [...(commandMessage.images ?? []), ...(commandMessage.files ?? [])],
-    })) || isMultipleConnectSessionCommand(this.#harness, commandText)) return Promise.resolve();
     this.#acceptedMessageIds.set(messageId, captureContextEnhancement(
       this.#contextEnhancement,
       conversationType,
@@ -1588,9 +1594,8 @@ export class WecomHarnessBridge {
       }
 
       this.#signal?.throwIfAborted();
-      // A no_reply turn concludes without a reply: silence is intended, not
-      // an empty model response. Close an eagerly opened stream frame and
-      // send nothing.
+      // Harness returns empty text for suppressed replies. A normal completed
+      // turn without text already carries a displayable notice from Harness.
       if (!String(answer ?? '').trim() && artifacts.length === 0) {
         if (streamStarted && streamId) {
           await this.#client.replyStream(frame, streamId, '', true).catch((streamError) => {

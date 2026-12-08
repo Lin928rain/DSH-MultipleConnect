@@ -1,5 +1,5 @@
 import { setTimeout as wait } from 'node:timers/promises';
-import { captureExternal, isMultipleConnectSessionCommand } from '../shared/multiple-connect.mjs';
+import { isMultipleConnectSessionCommand, routeInboundMessage } from '../shared/multiple-connect.mjs';
 import { BusyMessageDispatcher, canAutomaticallySteer } from '../shared/busy-message-dispatcher.mjs';
 import { createDeferredDeliveryCoordinator, deferredOutcomeText } from '../shared/deferred-delivery-coordinator.mjs';
 import {
@@ -656,26 +656,29 @@ export class DingtalkHarnessBridge {
     const commandText = nonEmptyString(promptMessage.content) ?? '';
     const addressed = String(message.conversationType) !== '2' || message?.isInAtList === true;
     const direct = String(message.conversationType) !== '2';
-    if (addressed || this.#harness?.multipleConnect?.mode(key) === 'external') {
-      const access = evaluateInboundAccess(this.#accessPolicy, {
+    const ingress = routeInboundMessage(this.#harness, {
+      conversationId: key,
+      addressed,
+      commandText,
+      access: () => evaluateInboundAccess(this.#accessPolicy, {
         conversationType,
         senderIds: sender,
         text: commandText,
         hasImages: hasInboundImages(promptMessage),
         hasFiles: hasInboundFiles(promptMessage),
         ...(isDingtalkMenuCommand(commandText) ? { isCommand: true } : {}),
-      });
-      if (!access.allowed) {
-        if (this.#harness?.multipleConnect?.mode(key) === 'external') return Promise.resolve();
-        this.#acceptedMessageIds.set(messageId, null);
-        return this.#finishAccessDecision(message, messageId, sessionWebhook, access);
-      }
+      }),
+      envelope: () => ({
+        messageId, conversationId: key, senderId: sender,
+        kind: conversationType, text: commandText,
+        attachments: [...(promptMessage.images ?? []), ...(promptMessage.files ?? [])],
+      }),
+    });
+    if (ingress.kind === 'ignore') return Promise.resolve();
+    if (ingress.kind === 'denied') {
+      this.#acceptedMessageIds.set(messageId, null);
+      return this.#finishAccessDecision(message, messageId, sessionWebhook, ingress.decision);
     }
-    if (captureExternal(this.#harness, () => ({
-      messageId, conversationId: key, senderId: sender,
-      kind: conversationType, text: commandText,
-      attachments: [...(promptMessage.images ?? []), ...(promptMessage.files ?? [])],
-    })) || isMultipleConnectSessionCommand(this.#harness, commandText)) return Promise.resolve();
     this.#acceptedMessageIds.set(messageId, contextSnapshot === undefined ? captureContextEnhancement(
       this.#contextEnhancement,
       conversationType,

@@ -1,4 +1,4 @@
-import { captureExternal, isMultipleConnectSessionCommand } from '../shared/multiple-connect.mjs';
+import { routeInboundMessage } from '../shared/multiple-connect.mjs';
 import { BusyMessageDispatcher, canAutomaticallySteer } from '../shared/busy-message-dispatcher.mjs';
 import { createDeferredDeliveryCoordinator, deferredOutcomeText } from '../shared/deferred-delivery-coordinator.mjs';
 import {
@@ -282,22 +282,27 @@ export class WecomAppBridge {
     }
     const commandText = nonEmptyString(messageText(message)) ?? '';
     const hasImages = hasImageItems(message);
-    const access = evaluateInboundAccess(this.#accessPolicy, {
-      conversationType: 'direct',
-      senderIds: sender,
-      text: commandText,
-      hasImages,
-      hasFiles: false,
+    const ingress = routeInboundMessage(this.#harness, {
+      conversationId: sender,
+      addressed: true,
+      commandText,
+      access: () => evaluateInboundAccess(this.#accessPolicy, {
+        conversationType: 'direct',
+        senderIds: sender,
+        text: commandText,
+        hasImages,
+        hasFiles: false,
+      }),
+      envelope: () => ({
+        messageId, conversationId: sender, senderId: sender, text: commandText,
+        attachments: hasImages ? [{ type: 'image' }] : [],
+      }),
     });
-    if (!access.allowed) {
-      if (this.#harness?.multipleConnect?.mode(sender) === 'external') return Promise.resolve();
+    if (ingress.kind === 'ignore') return Promise.resolve();
+    if (ingress.kind === 'denied') {
       this.#acceptedMessageIds.set(messageId, null);
-      return this.#finishAccessDecision(messageId, sender, access);
+      return this.#finishAccessDecision(messageId, sender, ingress.decision);
     }
-    if (captureExternal(this.#harness, () => ({
-      messageId, conversationId: sender, senderId: sender, text: commandText,
-      attachments: hasImages ? [{ type: 'image' }] : [],
-    })) || isMultipleConnectSessionCommand(this.#harness, commandText)) return Promise.resolve();
     this.#acceptedMessageIds.set(messageId, captureContextEnhancement(
       this.#contextEnhancement,
       'direct',

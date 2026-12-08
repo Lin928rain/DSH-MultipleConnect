@@ -237,13 +237,14 @@ export function createMultipleConnect(ctx, config, deliveryService, {
       const active = await main.ensure();
       if (!active || stopped) return;
       for (let notice; !stopped && (notice = store.nextNotification());) {
-        const entry = main.current();
-        if (!entry) break;
         const bot = (await deliveryService.listBots()).find(({ botId }) => botId === notice.botId);
-        const name = store.getState('snowluma.connections')?.find(({ botId }) => botId === notice.botId)?.name
-          ?? (bot ? `${bot.channel} · ${bot.botId}` : notice.botId);
+        if (!stopped && !main.current()) await main.ensure();
         if (stopped) break;
         if (store.nextNotification()?.id !== notice.id) continue;
+        const entry = main.current();
+        if (!entry) break;
+        const name = store.getState('snowluma.connections')?.find(({ botId }) => botId === notice.botId)?.name
+          ?? (bot ? `${bot.channel} · ${bot.botId}` : notice.botId);
         const origin = notice.chatId ? ' · ' + JSON.stringify({
           botId: notice.botId, conversationId: notice.conversationId,
           ...(notice.chatId !== notice.conversationId ? { chatId: notice.chatId } : {}),

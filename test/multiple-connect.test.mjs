@@ -758,6 +758,37 @@ test('external notifications contain only source and count', async () => {
   } finally { await runtime.close(); }
 });
 
+test('a notification follows main archival during bot lookup', async () => {
+  const store = new ConnectStore(':memory:');
+  const { host, archived } = hostFixture();
+  const listStarted = Promise.withResolvers();
+  const bots = Promise.withResolvers();
+  const notifiedSessions = [];
+  host.notify = async ({ sessionId }) => notifiedSessions.push(sessionId);
+  const runtime = createMultipleConnect({}, {}, {
+    listBots() {
+      listStarted.resolve();
+      return bots.promise;
+    },
+  }, { store, host });
+  try {
+    store.configure('bot', configured({ autoNotify: true, threshold: 1 }));
+    assert.equal(runtime.connection('bot').receive(sample(1)), 'notify');
+    await listStarted.promise;
+    assert.equal(runtime.main.current()?.sessionId, 'session-1');
+    archived.add('session-1');
+    bots.resolve([{ botId: 'bot', channel: 'qq' }]);
+    await runtime.kick();
+
+    assert.deepEqual(notifiedSessions, ['session-2']);
+    assert.equal(runtime.main.current()?.sessionId, 'session-2');
+    assert.equal(store.nextNotification(), undefined);
+  } finally {
+    bots.resolve([]);
+    await runtime.close();
+  }
+});
+
 test('tool permission is rechecked at delivery and tool requires an explicit target', async () => {
   const service = createDeliveryService();
   const saved = { targetId: 'target' };
