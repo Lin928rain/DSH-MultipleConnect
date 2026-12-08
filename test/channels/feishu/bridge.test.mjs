@@ -2,8 +2,8 @@ import { loadDeferredImages } from '../../helpers/deferred-images.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
-import { mkdirSync, realpathSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdirSync } from 'node:fs';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FeishuHarnessBridge } from '../../../src/channels/feishu/bridge.mjs';
@@ -6470,7 +6470,7 @@ test('single-select workspace ids preserve commas', async () => {
 });
 
 test('workspace titles flow through both cards, refreshes, and path-based dropdown/button/number picks', async (t) => {
-  const root = realpathSync(await mkdtemp(join(tmpdir(), 'dsh-workspace-titles-')));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'dsh-workspace-titles-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   const paths = [join(root, 'a'), join(root, 'b')];
   paths.forEach((path) => mkdirSync(path));
@@ -6853,7 +6853,7 @@ test('/sessions alias uses the interactive session list and paginates across 25 
 
 test('Feishu session limit caps card pages and survives paging and watch refresh', async () => {
   const { state } = await watchStoreFixture();
-  const work = realpathSync(tmpdir());
+  const work = await realpath(tmpdir());
   const sessions = Array.from({ length: 25 }, (_, index) => ({
     sessionId: `limited-card-${String(index + 1).padStart(2, '0')}`,
     title: `Limited Card ${index + 1}`,
@@ -6930,8 +6930,8 @@ test('session pagination preserves an explicitly selected workspace', async () =
   const workspaceBRaw = join(tmpdir(), `dsh-im-card-selected-${process.pid}`);
   mkdirSync(workspaceARaw, { recursive: true });
   mkdirSync(workspaceBRaw, { recursive: true });
-  const workspaceA = realpathSync(workspaceARaw);
-  const workspaceB = realpathSync(workspaceBRaw);
+  const workspaceA = await realpath(workspaceARaw);
+  const workspaceB = await realpath(workspaceBRaw);
   const sessionSet = (prefix) => Array.from({ length: 25 }, (_, index) => ({
     sessionId: `${prefix}-${String(index + 1).padStart(2, '0')}`,
     title: `${prefix} Session ${index + 1}`,
@@ -7722,7 +7722,7 @@ test('watch multi-select accepts CSV and legacy top-level callback fields', asyn
 
 test('session-row watch toggles fresh-validate the session and patch the same page', async () => {
   const { state } = await watchStoreFixture();
-  const work = realpathSync(tmpdir());
+  const work = await realpath(tmpdir());
   const sessions = [{ sessionId: 'session-row', title: 'Session Row', lastSeq: 7 }];
   const harness = watchHarness({ current: work, sessionsByWorkspace: { [work]: sessions } });
   let listCalls = 0;
@@ -7775,7 +7775,7 @@ test('session-row watch toggles fresh-validate the session and patch the same pa
 
 test('a stale session card cannot create a watch after the session is deleted', async () => {
   const { state } = await watchStoreFixture();
-  const work = realpathSync(tmpdir());
+  const work = await realpath(tmpdir());
   const sessions = [{ sessionId: 'deleted-session', title: 'Deleted', lastSeq: 2 }];
   const harness = watchHarness({ current: work, sessionsByWorkspace: { [work]: sessions } });
   const sent = [];
@@ -8050,7 +8050,7 @@ test('a watcher added after a compensation snapshot receives a trailing compensa
 
 test('/watch baselines existing history and completion-card buttons keep their route', async () => {
   const { state } = await watchStoreFixture();
-  const work = realpathSync(tmpdir());
+  const work = await realpath(tmpdir());
   const oldCompletion = {
     event: { type: 'turn/end', seq: 10, data: { turn: 'old', reason: { kind: 'completed' } } },
   };
@@ -8217,7 +8217,7 @@ test('archived sessions are hidden by default; /archived on reveals them', async
   const { state } = await watchStoreFixture();
   const workRaw = join(tmpdir(), 'dsh-im-archived-test-work');
   mkdirSync(workRaw, { recursive: true });
-  const work = realpathSync(workRaw);
+  const work = await realpath(workRaw);
   const harness = watchHarness({
     current: work,
     sessionsByWorkspace: {
