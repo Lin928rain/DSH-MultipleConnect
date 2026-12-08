@@ -5,6 +5,8 @@ import { Readable } from 'node:stream';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { Context } from '@deepseek-ai/cordis';
+import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline';
 import * as React from 'react';
 import TestRenderer from 'react-test-renderer';
 import { ConnectStore, DEFAULT_CONNECTION_SETTINGS } from '../plugin-src/host/connect-store.mjs';
@@ -49,6 +51,23 @@ function hostFixture() {
       create: async () => `session-${++sequence}`,
       initialize: async (sessionId) => { initialized.push(sessionId); },
     },
+  };
+}
+
+function inboxToolRunner(runtime, delivery) {
+  const ctx = new Context();
+  const definitions = new Map();
+  ctx.provide('tools');
+  ctx.set('tools', { register: (tool) => definitions.set(tool.name, tool), checkGuards() {} });
+  installInboxTools(ctx, runtime, delivery);
+  const pipeline = new ToolExecutionPipeline(ctx, { get: (name) => definitions.get(name) });
+  const { signal } = new AbortController();
+  return async (name, args) => {
+    const prepared = await pipeline.prepare({ name, callId: name, arguments: args, signal });
+    const outcome = prepared.kind === 'dispatch' ? await pipeline.dispatch(prepared.exec) : prepared;
+    const result = await pipeline.complete(prepared.exec, outcome);
+    assert.equal(result.isError, false, result.error?.message);
+    return result.value;
   };
 }
 
@@ -961,8 +980,7 @@ test('five platform envelopes preserve the same message details in either mode w
   const { host } = hostFixture();
   const delivery = { listBots: async () => [{ botId: 'internal' }, { botId: 'external' }] };
   const runtime = createMultipleConnect({}, {}, delivery, { store, host });
-  const tools = new Map();
-  installInboxTools({ tools: { register: (tool) => tools.set(tool.name, tool) } }, runtime, delivery);
+  const run = inboxToolRunner(runtime, delivery);
   const feishu = { message: { message_id: 'feishu', chat_id: 'chat', chat_type: 'group', message_type: 'merge_forward',
     content: '{}', parent_id: 'parent' } };
   const snow = normalizeSnowlumaMessage({
@@ -1005,7 +1023,7 @@ test('five platform envelopes preserve the same message details in either mode w
     assert.equal(telegram.inbox.messageId, '999');
     for (const { conversationId, messageId } of sampleRecords) {
       const read = async (botId) => {
-        const { items } = await tools.get('read_im_messages').execute({ botId, conversationId, messageId });
+        const { items } = await run('read_im_messages', { botId, conversationId, messageId });
         const { cursor, ...fields } = items[0];
         return fields;
       };
@@ -1013,6 +1031,14 @@ test('five platform envelopes preserve the same message details in either mode w
       assert.deepEqual(inside, await read('external'));
       assert.doesNotMatch(JSON.stringify(inside), /key=abcd|private-key|private-query|native-id|group-file/u);
     }
+    const address = { botId: 'external', conversationId: telegram.conversationId, messageId: '999' };
+    const album = await run('read_im_resources', { ...address, operation: 'media-group' });
+    assert.equal(album.items[0].albumId, 'album-1');
+    assert.equal(album.items[0].attachments[0].size, 10 * 1024 ** 3);
+    assert.equal(Object.hasOwn(album, 'nextPageToken'), false);
+    const chats = await run('list_im_conversations', { botId: 'external' });
+    assert.ok(chats.items.some(({ conversationId }) => conversationId === telegram.conversationId));
+    assert.equal(Object.hasOwn(chats, 'availableConversations'), false);
   } finally { await runtime.close(); }
 });
 
@@ -1067,7 +1093,7 @@ test('OneBot follows scoped nested forwards and returns group file and album ref
     'get_group_album_list', 'get_group_album_media_list']);
 });
 
-test('an allowlisted OneBot group can browse folders before any message is received', async () => {
+test('an allowlisted OneBot group can read platform resources before any message is received', async () => {
   const store = new ConnectStore(':memory:');
   const { host } = hostFixture();
   const delivery = { listBots: async () => [{ botId: 'bot', channel: 'snowluma' }] };
@@ -1076,22 +1102,43 @@ test('an allowlisted OneBot group can browse folders before any message is recei
   runtime.connection('bot').bindInboxProvider(createOneBotInboxProvider({ accountId: '1', users: [], groups: ['3'] }, {
     request: async (action, args) => {
       calls.push([action, args]);
-      return action === 'get_group_root_files' ? { folders: [{ folder_id: 'folder', folder_name: 'name' }] } : {};
+      switch (action) {
+        case 'get_group_root_files': return { folders: [{ folder_id: 'folder', folder_name: 'name' }] };
+        case 'get_group_album_list': return [{ id: 'album', name: 'Photos' }];
+        case 'get_group_album_media_list': return { mediaList: [
+          { image: { defaultUrl: { url: 'https://photo.qq.com/img' } } },
+        ], nextAttachInfo: 'next' };
+        case 'get_group_msg_history': return { messages: args.message_id ? [] : [
+          { message_id: 17, group_id: 3, user_id: 11, message: '[CQ:location,lat=0,lon=1]' },
+        ] };
+        default: return {};
+      }
     },
   }, new AbortController().signal));
-  const commands = new Map();
-  installInboxTools({ tools: { register: (tool) => commands.set(tool.name, tool) } }, runtime, delivery);
+  const run = inboxToolRunner(runtime, delivery);
   const address = { botId: 'bot', conversationId: '1:group:3' };
   try {
-    const list = await commands.get('list_im_conversations').execute({ botId: 'bot' });
+    const list = await run('list_im_conversations', { botId: 'bot' });
     assert.deepEqual(list.availableConversations, [{ kind: 'group', conversationId: address.conversationId }]);
-    const query = (args) => commands.get('read_im_resources').execute({ ...address, operation: 'group-files', ...args });
+    assert.deepEqual(await run('list_im_conversations', { botId: 'bot', chatId: 'unknown' }),
+      { items: [], availableConversations: [] });
+    assert.deepEqual(await run('read_im_messages', address), { items: [] });
+    const query = (args) => run('read_im_resources', { ...address, operation: 'group-files', ...args });
     const root = await query({});
     assert.equal(root.items[0].kind, 'folder');
     assert.equal((await query({ resourceId: root.items[0].resourceId })).items.length, 0);
     assert.equal((await query({ resourceId: root.items[0].resourceId, conversationId: '1:group:4' })).status, 'permission-denied');
     assert.deepEqual(calls, [['get_group_root_files', { group_id: 3 }],
       ['get_group_files_by_folder', { group_id: 3, folder_id: 'folder' }]]);
+    const albums = await query({ operation: 'group-albums' });
+    assert.equal(albums.items[0].name, 'Photos');
+    const photos = await query({ operation: 'album-media', resourceId: albums.items[0].resourceId });
+    assert.equal(photos.nextPageToken, 'next');
+    assert.deepEqual(photos.items[0].attachments, [{ id: '1', type: 'image', name: 'photo.jpg', downloadAvailable: true }]);
+    const history = await query({ operation: 'history' });
+    assert.equal(history.items[0].messageId, '17');
+    assert.deepEqual(history.items[0].parts, [{ type: 'location', latitude: '0', longitude: '1' }]);
+    assert.deepEqual(await query({ operation: 'history', pageToken: '17' }), { items: [] });
   } finally { await runtime.close(); }
 });
 
@@ -1131,9 +1178,8 @@ test('attachment limits apply before provider calls and cache migration keeps hi
     } });
     connection.receive(record);
     assert.deepEqual(downloads, []);
-    const registered = new Map();
-    installInboxTools({ tools: { register: (tool) => registered.set(tool.name, tool) } }, runtime, delivery);
-    const open = (attachmentId) => registered.get('open_im_attachment').execute({
+    const run = inboxToolRunner(runtime, delivery);
+    const open = (attachmentId) => run('open_im_attachment', {
       botId: 'bot', conversationId: record.conversationId, messageId: record.messageId, attachmentId,
     }).then(({ items }) => items[0]);
     assert.equal((await open('large')).status, 'cache-quota');

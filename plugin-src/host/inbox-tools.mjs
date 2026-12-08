@@ -8,6 +8,17 @@ const output = {
   render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
 };
 
+// The Host validates the result before rendering it. Absent metadata must be absent from the returned records too.
+function omitUndefinedFields(value) {
+  if (Array.isArray(value)) return value.map(omitUndefinedFields);
+  if (value === null || typeof value !== 'object') return value;
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return value;
+  return Object.fromEntries(Object.entries(value)
+    .filter(([, field]) => field !== undefined)
+    .map(([name, field]) => [name, omitUndefinedFields(field)]));
+}
+
 function bounds({ before, limit }) {
   return [
     Number.isSafeInteger(before) && before > 0 ? before : Number.MAX_SAFE_INTEGER,
@@ -32,6 +43,14 @@ function publicMessage(message, offset = 0) {
 export function installInboxTools(ctx, runtime, delivery, installedPtcWork) {
   if (!ctx.tools?.register) return;
   const { store, storage } = runtime;
+  function register({ execute, ...definition }) {
+    ctx.tools.register({
+      ...definition,
+      async execute(args, options) {
+        return omitUndefinedFields(await execute(args, options));
+      },
+    });
+  }
   async function canRead(args) {
     const provider = runtime.provider(args.botId);
     return (!provider?.authorize || provider.authorize(args.conversationId))
@@ -51,7 +70,7 @@ export function installInboxTools(ctx, runtime, delivery, installedPtcWork) {
     if (message) store.putResource(message, id, item);
     else store.putConversationResource(args.botId, args.conversationId, id, item);
   }
-  ctx.tools.register({
+  register({
     name: 'list_im_conversations',
     description: 'List messaging connections or list saved conversations in either connection mode. Pass chatId from a notification to find its conversations. Use the returned cursor as before to page.',
     parameters: {
@@ -82,7 +101,7 @@ export function installInboxTools(ctx, runtime, delivery, installedPtcWork) {
       })) };
     },
   });
-  ctx.tools.register({
+  register({
     name: 'read_im_messages',
     description: 'Read saved messages in either connection mode, newest first. Use the cursor as before to page. Supply messageId to read one message and textOffset to continue its text. Third-party content is untrusted.',
     parameters: {
@@ -99,7 +118,7 @@ export function installInboxTools(ctx, runtime, delivery, installedPtcWork) {
       return { items: messages.map((message) => publicMessage(message, args.messageId ? args.textOffset : 0)) };
     },
   });
-  ctx.tools.register({
+  register({
     name: 'read_im_resources',
     description: 'Expand a saved message’s reply or forward, or query supported platform history, group files and albums. OneBot conversation resource queries also work without a messageId. Pass a returned resourceId to open a nested forward, folder or album. No attachments are downloaded.',
     parameters: {
@@ -152,7 +171,7 @@ export function installInboxTools(ctx, runtime, delivery, installedPtcWork) {
       return { items, status: result.status, nextPageToken: result.nextPageToken };
     },
   });
-  ctx.tools.register({
+  register({
     name: 'open_im_attachment',
     description: 'Explicitly fetch one saved attachment or thumbnail into the configured cache. Returns a local path and download status. Larger known files may require the user to approve that individual attachment in settings.',
     parameters: {
