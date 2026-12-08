@@ -2,6 +2,7 @@ import { fetchFileStream } from '../../src/channels/shared/file-download.mjs';
 import { inboxAttachments, inboxReply } from '../../src/channels/shared/multiple-connect.mjs';
 
 const mediaHosts = ['.qq.com', '.qq.com.cn', '.qpic.cn', '.myqcloud.com', '.tencentcos.com', '.gtimg.com'];
+const staleMediaStatuses = [400, 401, 403, 404, 410];
 const nativeText = (value) => typeof value === 'string' && value.length ? value : undefined;
 const sizeOf = (value) => Number.isSafeInteger(Number(value)) && Number(value) > 0 ? Number(value) : undefined;
 
@@ -45,17 +46,21 @@ function mediaURL(value) {
   } catch { return undefined; }
 }
 
-function segmentAsset(type, data, route, messageId, index) {
+function assetURL(data) {
+  return mediaURL(data?.url) ?? mediaURL(data?.file);
+}
+
+function segmentAsset(type, data, route, locator) {
   const name = nativeText(data.name ?? data.file_name ?? data.file);
-  const url = mediaURL(data.url) ?? mediaURL(data.file);
+  const url = assetURL(data);
   const fileId = nativeText(data.file_id ?? data.id);
   const source = type === 'file' && route?.kind === 'group' && fileId
     ? { groupId: route.chatId, fileId, busid: data.busid, url }
-    : url || messageId ? { url, messageId, index, route } : undefined;
+    : url || locator ? { url, ...locator } : undefined;
   return { type, name: mediaURL(name) ? undefined : name, size: sizeOf(data.file_size ?? data.size), source };
 }
 
-export function oneBotContent(segments, { route, messageId, selfId, inlineReply = true } = {}) {
+export function oneBotContent(segments, { route, messageId, forward, selfId, inlineReply = true } = {}) {
   const attachments = [];
   const forwards = [];
   const parts = [];
@@ -81,9 +86,10 @@ export function oneBotContent(segments, { route, messageId, selfId, inlineReply 
       else if (messageId) forwards.push({ messageId });
       body.push('[forward]');
     } else if (['image', 'record', 'video', 'file'].includes(type)) {
-      attachments.push(segmentAsset(type === 'record' ? 'audio' : type, data, route, messageId, index));
+      const locator = forward || messageId ? { route, messageId, forward, index, segmentType: type } : undefined;
+      attachments.push(segmentAsset(type === 'record' ? 'audio' : type, data, route, locator));
       const thumbnail = mediaURL(data.thumb);
-      if (thumbnail) attachments.push({ type: 'image', preview: true, source: { url: thumbnail } });
+      if (thumbnail) attachments.push({ type: 'image', preview: true, source: { url: thumbnail, ...locator, thumbnail: true } });
       body.push('[' + type + ']');
     } else {
       parts.push({ type, ...(type === 'face' ? { id: String(data.id ?? '') } : {}),
@@ -101,11 +107,20 @@ function scopedMessage(item, route, selfId) {
   return author === route.chatId || author === selfId && oneBotWireId(item?.target_id ?? item?.peer_id) === route.chatId;
 }
 
-function nativeMessage(item, route, ancestors = []) {
-  if (item?.type === 'node' && item.data) item = item.data;
+function forwardNode(item) {
+  return item?.type === 'node' && item.data ? item.data : item;
+}
+
+function messageSegments(item) {
+  return oneBotSegments(item?.message ?? item?.content ?? item?.raw_message);
+}
+
+function nativeMessage(item, route, forward, ancestors = []) {
+  item = forwardNode(item);
   const messageId = oneBotWireId(item?.message_id);
-  const { text, attachments, replyTo, ...details } = oneBotContent(oneBotSegments(item?.message ?? item?.content ?? item?.raw_message), {
-    route, messageId: ancestors.length ? undefined : messageId, selfId: route.selfId,
+  const { text, attachments, replyTo, ...details } = oneBotContent(messageSegments(item), {
+    route, messageId: forward ? undefined : messageId, selfId: route.selfId,
+    forward: forward && { ...forward, nodeId: messageId || undefined },
   });
   return { messageId: messageId || undefined, senderId: oneBotWireId(item?.sender?.user_id ?? item?.user_id ?? item?.uin),
     senderName: nativeText(item?.sender?.nickname ?? item?.nickname ?? item?.name), text,
@@ -115,9 +130,17 @@ function nativeMessage(item, route, ancestors = []) {
   };
 }
 
-function pageSlice(items, token) {
-  const offset = /^\d{1,6}$/.test(token ?? '') ? Number(token) : 0;
+function pageOffset(token) {
+  return /^\d{1,6}$/.test(token ?? '') ? Number(token) : 0;
+}
+
+function pageSlice(items, offset) {
   return { items: items.slice(offset, offset + 20), nextPageToken: offset + 20 < items.length ? String(offset + 20) : undefined };
+}
+
+async function getForwardNodes(request, reference) {
+  const data = await request('get_forward_msg', reference.id ? { id: reference.id } : { message_id: reference.messageId });
+  return Array.isArray(data?.messages) ? data.messages : Array.isArray(data) ? data : [];
 }
 
 function albumAsset(image, preview = false) {
@@ -131,6 +154,24 @@ function currentRoute(account, conversationId) {
   if (kind === 'private' && account.users.includes(chatId) || kind === 'group' && account.groups.includes(chatId)) {
     return { kind, chatId, selfId: self };
   }
+}
+
+async function refreshMediaURL(source, account, request) {
+  const { route, forward, messageId } = source;
+  if (!route || !currentRoute(account, `${route.selfId}:${route.kind}:${route.chatId}`)) return undefined;
+  let item;
+  if (forward) {
+    // A forward node ID is not guaranteed to be a local message ID usable by get_msg.
+    const nodes = await getForwardNodes(request, forward.reference);
+    item = forwardNode(nodes[forward.nodeIndex]);
+    if (forward.nodeId && oneBotWireId(item?.message_id) !== forward.nodeId) return undefined;
+  } else {
+    item = await request('get_msg', { message_id: Number(messageId) });
+    if (!scopedMessage(item, route, account.accountId)) return undefined;
+  }
+  const segment = messageSegments(item)[source.index];
+  if (!segment || source.segmentType && segment.type !== source.segmentType) return undefined;
+  return source.thumbnail ? mediaURL(segment.data?.thumb) : assetURL(segment.data);
 }
 
 export function createOneBotInboxProvider(account, socket, lifetime) {
@@ -147,20 +188,31 @@ export function createOneBotInboxProvider(account, socket, lifetime) {
     authorize: (conversationId) => Boolean(currentRoute(account, conversationId)),
     async open(source, limits) {
       const signal = AbortSignal.any([lifetime, limits.signal]);
+      const download = (url) => fetchFileStream(url, { ...limits, signal, allowedHosts: mediaHosts });
       let url = mediaURL(source.url);
       if (source.groupId && source.fileId && account.groups.includes(source.groupId)) {
         url = await socket.request('get_group_file_url', {
           group_id: Number(source.groupId), file_id: source.fileId, busid: source.busid,
         }, signal).then((item) => mediaURL(item?.url), () => url);
-      } else if (!url && source.messageId && source.route) {
-        const item = await socket.request('get_msg', { message_id: Number(source.messageId) }, signal);
-        if (scopedMessage(item, source.route, account.accountId)) {
-          const data = oneBotSegments(item.message ?? item.raw_message)[source.index]?.data;
-          url = mediaURL(data?.url) ?? mediaURL(data?.file);
+      } else if (source.forward || source.messageId) {
+        const request = (action, params) => socket.request(action, params, signal);
+        if (!url) {
+          url = await refreshMediaURL(source, account, request);
+        } else {
+          try {
+            return await download(url);
+          } catch (error) {
+            if (error.code !== 'file-http-error' || !staleMediaStatuses.includes(error.status)) throw error;
+            signal.throwIfAborted();
+            const refreshed = await refreshMediaURL(source, account, request).catch(() => undefined);
+            signal.throwIfAborted();
+            if (!refreshed || refreshed === url) throw error;
+            url = refreshed;
+          }
         }
       }
       if (!url) throw Object.assign(new Error('No downloadable OneBot media URL.'), { code: 'attachment-unavailable' });
-      return fetchFileStream(url, { ...limits, signal, allowedHosts: mediaHosts });
+      return download(url);
     },
     async query(operation, { args, message, resource, signal }) {
       const route = currentRoute(account, args.conversationId);
@@ -185,10 +237,11 @@ export function createOneBotInboxProvider(account, socket, lifetime) {
           const ancestry = selected.reference?.ancestors ?? [];
           const id = reference.id ?? 'msg:' + reference.messageId;
           if (ancestry.includes(id) || ancestry.length >= 8) return { items: [], status: 'forward-depth-limit' };
-          const data = await request('get_forward_msg', reference.id ? { id: reference.id } : { message_id: reference.messageId });
-          const nodes = Array.isArray(data?.messages) ? data.messages : Array.isArray(data) ? data : [];
-          const page = pageSlice(nodes, args.pageToken);
-          return { ...page, items: page.items.map((item) => nativeMessage(item, route, [...ancestry, id])) };
+          const nodes = await getForwardNodes(request, reference);
+          const offset = pageOffset(args.pageToken);
+          const page = pageSlice(nodes, offset);
+          return { ...page, items: page.items.map((item, index) => nativeMessage(item, route,
+            { reference, nodeIndex: offset + index }, [...ancestry, id])) };
         }
         if (operation === 'history') {
           const group = route.kind === 'group';
@@ -215,14 +268,14 @@ export function createOneBotInboxProvider(account, socket, lifetime) {
             attachments: inboxAttachments([{ type: 'file', name: item.file_name, size: sizeOf(item.file_size),
               source: { groupId: route.chatId, fileId: item.file_id, busid: item.busid } }]),
           }));
-          return pageSlice([...folders, ...files], args.pageToken);
+          return pageSlice([...folders, ...files], pageOffset(args.pageToken));
         }
         if (operation === 'group-albums') {
           const albums = await request('get_group_album_list', { group_id: groupId });
           return pageSlice((Array.isArray(albums) ? albums : []).filter((item) => item?.id).map((item) => ({
             kind: 'album', name: item.name, reference: { albumId: item.id },
             attachments: inboxAttachments(albumAsset(item.cover?.image, true)),
-          })), args.pageToken);
+          })), pageOffset(args.pageToken));
         }
         if (operation === 'album-media') {
           const album = resource?.reference?.albumId;

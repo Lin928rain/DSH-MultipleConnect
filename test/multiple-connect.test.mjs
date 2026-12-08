@@ -1124,6 +1124,88 @@ test('OneBot follows scoped nested forwards and returns group file and album ref
     'get_group_album_list', 'get_group_album_media_list']);
 });
 
+test('OneBot inbox tools download an expired image from a paginated nested forward', async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-mc-forward-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const delivery = { listBots: async () => [{ botId: 'bot', channel: 'snowluma' }] };
+  const runtime = createMultipleConnect({}, { multipleConnect: { dataDir: home } }, delivery, { host: hostFixture().host });
+  const address = { botId: 'bot', conversationId: '1:group:3', messageId: '42' };
+  const expiredUrl = 'https://photo.qq.com/image?rkey=expired';
+  const renewedUrl = 'https://photo.qq.com/image?rkey=renewed';
+  const calls = [];
+  let expired = false;
+  const fetcher = t.mock.method(globalThis, 'fetch', async (url) => {
+    if (url.href === expiredUrl) return new Response('{"retmsg":"download url has expired"}', { status: 400 });
+    assert.equal(url.href, renewedUrl);
+    return new Response('image bytes', { headers: { 'content-type': 'image/png' } });
+  });
+  const connection = runtime.connection('bot');
+  connection.bindInboxProvider(createOneBotInboxProvider({ accountId: '1', users: [], groups: ['3'] }, {
+    async request(action, params) {
+      calls.push([action, params]);
+      assert.equal(action, 'get_forward_msg');
+      if (params.id === 'outer') return { messages: [{ message: '[CQ:forward,id=inner]' }] };
+      assert.equal(params.id, 'inner');
+      return { messages: [...Array.from({ length: 20 }, () => ({ message: 'Earlier text' })), {
+        type: 'node', data: { user_id: 11, content: [
+          { type: 'text', data: { text: 'Caption' } },
+          { type: 'image', data: { file: 'photo.png', url: expired ? renewedUrl : expiredUrl } },
+        ] },
+      }] };
+    },
+  }, new AbortController().signal));
+  const run = inboxToolRunner(runtime, delivery);
+  try {
+    connection.receive({ ...sample(42), conversationId: address.conversationId, forwards: [{ id: 'outer' }] });
+    const expand = (args) => run('read_im_resources', { ...address, operation: 'forward', ...args });
+    const outer = (await expand()).items[0];
+    const firstPage = await expand({ resourceId: outer.resourceId });
+    const nextPage = await expand({ resourceId: outer.resourceId, pageToken: firstPage.nextPageToken });
+    assert.equal(fetcher.mock.callCount(), 0);
+    const item = nextPage.items[0];
+    assert.equal(item.attachments[0].downloadAvailable, true);
+    const open = () => run('open_im_attachment', {
+      ...address, resourceId: item.resourceId, attachmentId: item.attachments[0].id,
+    }).then(({ items: [download] }) => download);
+    assert.equal((await open()).status, 'file-http-error');
+    assert.equal(fetcher.mock.callCount(), 1);
+    expired = true;
+    const download = await open();
+    assert.equal(download.status, 'downloaded');
+    assert.equal(await readFile(download.path, 'utf8'), 'image bytes');
+    assert.deepEqual(fetcher.mock.calls.map(({ arguments: [url] }) => url.href), [expiredUrl, expiredUrl, renewedUrl]);
+    assert.deepEqual(calls, ['outer', 'inner', 'inner', 'inner', 'inner'].map((id) => ['get_forward_msg', { id }]));
+  } finally { await runtime.close(); }
+});
+
+test('OneBot refreshes legacy top-level media only when needed and from the same conversation', async (t) => {
+  const calls = [];
+  const cachedUrl = 'https://photo.qq.com/image?rkey=cached';
+  const renewedUrl = 'https://photo.qq.com/image?rkey=renewed';
+  let expired = false;
+  let groupId = 3;
+  const fetcher = t.mock.method(globalThis, 'fetch', async (url) => {
+    if (url.href === cachedUrl && expired) return new Response('Expired', { status: 400 });
+    return new Response('image bytes');
+  });
+  const { signal } = new AbortController();
+  const provider = createOneBotInboxProvider({ accountId: '1', users: [], groups: ['3'] }, {
+    async request(action, params) {
+      calls.push([action, params]);
+      return { group_id: groupId, message: [{ type: 'image', data: { url: renewedUrl } }] };
+    },
+  }, signal);
+  const source = { route: { kind: 'group', chatId: '3', selfId: '1' }, messageId: '42', index: 0, url: cachedUrl };
+  await (await provider.open(source, { signal })).stream.cancel();
+  assert.deepEqual(calls, []);
+  expired = true;
+  await (await provider.open(source, { signal })).stream.cancel();
+  assert.deepEqual(calls, [['get_msg', { message_id: 42 }]]);
+  groupId = 4;
+  await assert.rejects(provider.open(source, { signal }), { code: 'file-http-error', status: 400 });
+  assert.deepEqual(fetcher.mock.calls.map(({ arguments: [url] }) => url.href), [cachedUrl, cachedUrl, renewedUrl, cachedUrl]);
+});
+
 test('an allowlisted OneBot group can read platform resources before any message is received', async () => {
   const store = new ConnectStore(':memory:');
   const { host } = hostFixture();
