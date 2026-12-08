@@ -25,6 +25,10 @@ export function inboxReply(reply) {
     ...(attachments?.length ? { attachments: inboxAttachments(attachments) } : {}) };
 }
 
+export function isInboxCardType(type) {
+  return type === 'xml' || type === 'json';
+}
+
 // Only this delivery decision depends on connection mode.
 export function captureExternal(harness, envelope) {
   const connection = harness?.multipleConnect;
@@ -58,12 +62,13 @@ export function routeInboundMessage(harness, { conversationId, addressed, access
 export function inboxPrompt(message, botId) {
   const { messageId, conversationId, attachments, forwards, replyTo, threadId, albumId, parts, forwardOrigin } = message;
   const visible = (attachments ?? []).slice(0, 12).map(attachmentMetadata);
+  const visibleParts = parts?.slice(0, 8).map((part) => isInboxCardType(part.type) ? { type: part.type } : part);
   const info = { botId, conversationId, messageId,
     ...(visible.length ? { attachments: visible, attachmentCount: attachments.length } : {}),
     ...(forwards?.length ? { forwardCount: forwards.length } : {}),
     ...(replyTo?.messageId ? { replyTo: replyTo.messageId } : {}),
     ...(threadId ? { threadId } : {}), ...(albumId ? { albumId } : {}),
-    ...(parts?.length ? { parts: parts.slice(0, 8) } : {}), ...(forwardOrigin ? { forwardOrigin } : {}),
+    ...(visibleParts?.length ? { parts: visibleParts } : {}), ...(forwardOrigin ? { forwardOrigin } : {}),
   };
   return '[IM message] ' + JSON.stringify(info);
 }

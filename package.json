@@ -1,6 +1,6 @@
 {
   "name": "dsh-multiple-connect",
-  "version": "1.1.3",
+  "version": "1.1.4",
   "icon": "./assets/logo-plugin-message-link-gradient.webp",
   "description": "Connect messaging platforms to a shared DeepSeek Harness conversation and a persistent external inbox.",
   "keywords": [

@@ -17,7 +17,7 @@ import { createDeliveryService } from '../plugin-src/host/delivery-service.mjs';
 import { createDeliveryAdapter } from '../plugin-src/host/delivery-adapter.mjs';
 import { createDeliveryRpcHandler } from '../plugin-src/host/delivery-rpc.mjs';
 import { askInWorkspaceSession } from '../src/channels/shared/workspace-session.mjs';
-import { captureExternal } from '../src/channels/shared/multiple-connect.mjs';
+import { captureExternal, inboxPrompt } from '../src/channels/shared/multiple-connect.mjs';
 import { createImSendToolDefinition } from '../src/channels/shared/im-send-tool.mjs';
 import { createSnowlumaManager, normalizeSnowlumaMessage, SnowlumaSocket } from '../plugin-src/host/snowluma.mjs';
 import { installInboxTools } from '../plugin-src/host/inbox-tools.mjs';
@@ -1122,6 +1122,50 @@ test('OneBot follows scoped nested forwards and returns group file and album ref
   assert.equal((await provider.query('history', { args: { conversationId: '1:group:4' }, message })).status, 'permission-denied');
   assert.deepEqual(calls.map(([action]) => action), ['get_forward_msg', 'get_forward_msg', 'get_group_root_files',
     'get_group_album_list', 'get_group_album_media_list']);
+});
+
+test('Snowluma inbox tools preserve XML and JSON cards and let scripts read the full payloads', async () => {
+  const xml = '<?xml version="1.0"?><msg serviceID="35"><title>群聊的聊天记录</title><summary>A &amp; B</summary></msg>';
+  const json = JSON.stringify({ title: '群相册', detail: '[' + '照片,'.repeat(800) + ']' });
+  const cqJson = json.replaceAll('&', '&amp;').replaceAll('[', '&#91;').replaceAll(']', '&#93;').replaceAll(',', '&#44;');
+  const segments = [{ type: 'xml', data: { data: xml, resid: 35 } }, { type: 'json', data: { data: json } }];
+  const expected = [{ type: 'xml', text: xml }, { type: 'json', text: json }];
+  const preview = [expected[0], { type: 'json', text: json.slice(0, 2000), textTruncated: true }];
+  const delivery = { listBots: async () => [{ botId: 'bot', channel: 'snowluma' }] };
+  const runtime = createMultipleConnect({}, {}, delivery, { store: new ConnectStore(':memory:'), host: hostFixture().host });
+  const run = inboxToolRunner(runtime, delivery);
+  const connection = runtime.connection('bot');
+  const address = { botId: 'bot', conversationId: '1:group:3' };
+  const inbound = normalizeSnowlumaMessage({ post_type: 'message', message_type: 'group',
+    self_id: 1, user_id: 2, group_id: 3, message_id: 42, message: segments,
+  }, { users: [], groups: ['3'] });
+  try {
+    connection.bindInboxProvider(createOneBotInboxProvider({ accountId: '1', groups: ['3'], users: [] }, {
+      async request(action, params) {
+        if (action === 'get_forward_msg') {
+          assert.deepEqual(params, { id: 'card-forward' });
+          return { messages: [{ user_id: 2, message: `[CQ:json,data=${cqJson}][CQ:xml]` }] };
+        }
+        assert.equal(action, 'get_group_msg_history');
+        return { messages: [{ message_id: 42, group_id: 3, user_id: 2, message: segments }] };
+      },
+    }, new AbortController().signal));
+    connection.receive(inbound);
+    connection.receive({ ...sample(43), conversationId: address.conversationId, forwards: [{ id: 'card-forward' }] });
+
+    const note = JSON.parse(inboxPrompt(inbound, 'bot').slice('[IM message] '.length));
+    assert.deepEqual(note.parts, [{ type: 'xml' }, { type: 'json' }]);
+    const saved = (args) => run('read_im_messages', { ...address, messageId: '42', ...args }).then(({ items }) => items[0]);
+    assert.equal((await saved()).text, '[xml][json]');
+    assert.deepEqual((await saved()).parts, preview);
+    assert.deepEqual((await saved({ includeCardContent: true })).parts, expected);
+    const history = await run('read_im_resources', { ...address, operation: 'history', includeCardContent: true });
+    assert.deepEqual(history.items[0].parts, expected);
+
+    const expand = (args) => run('read_im_resources', { ...address, messageId: '43', operation: 'forward', ...args });
+    assert.deepEqual((await expand()).items[0].parts, [preview[1], { type: 'xml' }]);
+    assert.deepEqual((await expand({ includeCardContent: true })).items[0].parts, [expected[1], { type: 'xml' }]);
+  } finally { await runtime.close(); }
 });
 
 test('OneBot inbox tools download an expired image from a paginated nested forward', async (t) => {

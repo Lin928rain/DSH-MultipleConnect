@@ -1,5 +1,5 @@
 import { fetchFileStream } from '../../src/channels/shared/file-download.mjs';
-import { inboxAttachments, inboxReply } from '../../src/channels/shared/multiple-connect.mjs';
+import { inboxAttachments, inboxReply, isInboxCardType } from '../../src/channels/shared/multiple-connect.mjs';
 
 const mediaHosts = ['.qq.com', '.qq.com.cn', '.qpic.cn', '.myqcloud.com', '.tencentcos.com', '.gtimg.com'];
 const staleMediaStatuses = [400, 401, 403, 404, 410];
@@ -93,6 +93,7 @@ export function oneBotContent(segments, { route, messageId, forward, selfId, inl
       body.push('[' + type + ']');
     } else {
       parts.push({ type, ...(type === 'face' ? { id: String(data.id ?? '') } : {}),
+        ...(isInboxCardType(type) ? { text: nativeText(data.data) } : {}),
         ...(type === 'location' ? { latitude: data.lat, longitude: data.lon, title: data.title, address: data.content } : {}) });
       body.push('[' + type + ']');
     }

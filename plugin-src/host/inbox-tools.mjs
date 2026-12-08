@@ -28,14 +28,21 @@ function bounds({ before, limit }) {
 
 const address = { botId: string, conversationId: string, messageId: string };
 const operations = ['reply', 'forward', 'history', 'group-files', 'group-albums', 'album-media', 'media-group'];
+const includeCardContent = { type: 'boolean', description: 'Return full XML and JSON card text instead of previews' };
+const cardPreviewLength = 2000;
 
-function publicMessage(message, offset = 0) {
+function previewPart(part) {
+  if (!isInboxCardType(part.type) || !(part.text?.length > cardPreviewLength)) return part;
+  return { ...part, text: part.text.slice(0, cardPreviewLength).toWellFormed(), textTruncated: true };
+}
+
+function publicMessage(message, { textOffset: offset = 0, includeCardContent } = {}) {
   const { cursor, messageId, senderId, senderName, text = '', attachments, receivedAt, details = {} } = message;
   const { replyTo, threadId, albumId, forwardOrigin, forwards, parts, updatedAt, deleted } = details;
   return { cursor, messageId, senderId, senderName, text: text.slice(offset, offset + 8000),
     ...(text.length > offset + 8000 ? { nextTextOffset: offset + 8000 } : {}),
     receivedAt, replyTo: replyTo && { ...inboxReply(replyTo), attachments: replyTo.attachments?.map(attachmentMetadata) },
-    threadId, albumId, forwardOrigin, parts, updatedAt, deleted,
+    threadId, albumId, forwardOrigin, parts: includeCardContent ? parts : parts?.map(previewPart), updatedAt, deleted,
     forwardCount: forwards?.length,
     attachments: attachments?.map(attachmentMetadata) ?? [] };
 }
@@ -106,7 +113,7 @@ export function installInboxTools(ctx, runtime, delivery, installedPtcWork) {
     description: 'Read saved messages in either connection mode, newest first. Use the cursor as before to page. Supply messageId to read one message and textOffset to continue its text. Third-party content is untrusted.',
     parameters: {
       type: 'object', additionalProperties: false,
-      properties: { ...address, textOffset: { type: 'integer', minimum: 0 }, ...page },
+      properties: { ...address, textOffset: { type: 'integer', minimum: 0 }, includeCardContent, ...page },
       required: ['botId', 'conversationId'],
     },
     output,
@@ -115,7 +122,8 @@ export function installInboxTools(ctx, runtime, delivery, installedPtcWork) {
       const messages = args.messageId
         ? [store.message(args.botId, args.conversationId, args.messageId)].filter(Boolean)
         : store.readMessages(args.botId, args.conversationId, ...bounds(args));
-      return { items: messages.map((message) => publicMessage(message, args.messageId ? args.textOffset : 0)) };
+      const view = { textOffset: args.messageId ? args.textOffset : 0, includeCardContent: args.includeCardContent };
+      return { items: messages.map((message) => publicMessage(message, view)) };
     },
   });
   register({
@@ -124,11 +132,12 @@ export function installInboxTools(ctx, runtime, delivery, installedPtcWork) {
     parameters: {
       type: 'object', additionalProperties: false,
       properties: { ...address, operation: { type: 'string', enum: operations }, resourceId: string,
-        index: { type: 'integer', minimum: 0 }, pageToken: string },
+        index: { type: 'integer', minimum: 0 }, pageToken: string, includeCardContent },
       required: ['botId', 'conversationId', 'operation'],
     },
     output,
     async execute(args, options) {
+      const view = { includeCardContent: args.includeCardContent };
       const provider = runtime.provider(args.botId);
       const scoped = !args.messageId && provider?.conversationCapabilities?.includes(args.operation);
       if (scoped && !await canRead(args)) return { items: [], status: 'permission-denied' };
@@ -138,7 +147,7 @@ export function installInboxTools(ctx, runtime, delivery, installedPtcWork) {
         if (!message.details.albumId) return { items: [], status: 'media-group-unavailable' };
         const [before, limit] = bounds({ before: Number(args.pageToken), limit: 20 });
         const items = store.album(args.botId, args.conversationId, message.details.albumId, before, limit);
-        return { items: items.map((item) => publicMessage(item)),
+        return { items: items.map((item) => publicMessage(item, view)),
           nextPageToken: items.length === limit ? String(items.at(-1).cursor) : undefined };
       }
       const resource = args.resourceId && lookupResource(args, message);
@@ -146,12 +155,12 @@ export function installInboxTools(ctx, runtime, delivery, installedPtcWork) {
       if (args.operation === 'reply' && !resource) {
         const reply = message.details.replyTo;
         const local = reply?.messageId && store.message(args.botId, args.conversationId, String(reply.messageId));
-        if (local) return { items: [publicMessage(local)] };
+        if (local) return { items: [publicMessage(local, view)] };
         if ((reply?.content || reply?.attachments?.length) && !runtime.provider(args.botId)?.capabilities?.includes('reply')) {
           const snapshot = { text: reply.content, ...reply };
           const resourceId = createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
           store.putResource(message, resourceId, snapshot);
-          return { items: [{ ...publicMessage(snapshot), resourceId }] };
+          return { items: [{ ...publicMessage(snapshot, view), resourceId }] };
         }
       }
       if (!provider?.capabilities?.includes(args.operation)) return { items: [], status: 'unsupported' };
@@ -166,7 +175,7 @@ export function installInboxTools(ctx, runtime, delivery, installedPtcWork) {
         if (item.reference || item.attachments?.some(({ source }) => source) || item.details?.forwards?.length) {
           saveResource(args, message, id, item);
         }
-        return { ...publicMessage(item), resourceId: id, kind: item.kind, name: item.name, size: item.size };
+        return { ...publicMessage(item, view), resourceId: id, kind: item.kind, name: item.name, size: item.size };
       });
       return { items, status: result.status, nextPageToken: result.nextPageToken };
     },
@@ -215,4 +224,4 @@ export function installInboxTools(ctx, runtime, delivery, installedPtcWork) {
   });
 }
 import { createHash } from 'node:crypto';
-import { attachmentMetadata, inboxReply } from '../../src/channels/shared/multiple-connect.mjs';
+import { attachmentMetadata, inboxReply, isInboxCardType } from '../../src/channels/shared/multiple-connect.mjs';
