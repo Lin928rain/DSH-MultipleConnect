@@ -52,6 +52,9 @@ const user = { type: 'user/message', data: { source: { kind: 'user' } } };
 const assistant = (text) => ({ type: 'assistant/message', data: { text } });
 const tool = (name, type = 'tool/call') => ({ type, data: { name } });
 const end = (kind) => ({ type: 'turn/end', data: { reason: { kind } } });
+const savedLibrary = { version: 1, resolve: (_agent, project, name) => ({ project: project ?? 'project', name, revision: 'rev', description: 'Generate brief' }) };
+const missingToolResult = (name) => ({ isError: true, error: { message: `unknown tool "${name}"`, info: { code: 'UNKNOWN_TOOL' } } });
+const scriptOutput = (text) => ({ isError: false, content: [{ type: 'text', text }] });
 
 test('a wake keeps its local reply summary and budget for its own framed turn', () => {
   const final = 'wake reply '.repeat(50).trim();
@@ -97,9 +100,12 @@ test('the proactive form and declared schedule validate script actions with opti
 
 test('the scheduled runner goes through the scoped host executor without a model step', async () => {
   const signal = new AbortController().signal;
-  const library = { version: 1, resolve: () => ({ project: 'project', name: 'brief', revision: 'rev', description: 'Generate brief' }) };
-  const { prepare } = scheduledPtcIntegration({ get: () => library });
+  const { prepare } = scheduledPtcIntegration({ get: () => savedLibrary });
   const agent = { ctx: { get: () => ({
+    executable(name, scope) {
+      assert.equal(name, 'ptc_run');
+      assert.equal(scope, agent);
+    },
     execute: async (batch) => {
       assert.equal(batch.agent, agent);
       assert.equal(batch.signal, signal);
@@ -108,10 +114,51 @@ test('the scheduled runner goes through the scoped host executor without a model
       assert.deepEqual(JSON.parse(batch.calls[0].arguments), {
         script: 'brief', project: 'project', expectedRevision: 'rev', description: 'Generate brief',
       });
-      return { results: [{ callId: batch.calls[0].id, result: { isError: false, content: [{ type: 'text', text: 'report' }] } }] };
+      return { results: [{ callId: batch.calls[0].id, result: scriptOutput('report') }] };
     },
   }) } };
   assert.equal(await prepare(agent, { name: 'brief' }).run(signal), 'report');
+});
+
+test('the scheduled runner uses the scoped Native entry and only falls back when that entry is unavailable', async () => {
+  const { prepare } = scheduledPtcIntegration({ get: () => savedLibrary });
+  const signal = new AbortController().signal;
+  for (const { first, hasNative, expected, calls: expectedCalls } of [
+    { first: scriptOutput('report'), hasNative: true, expected: 'report', calls: ['ptc_run'] },
+    { first: { isError: true, error: { message: 'unknown tool "ptc_run": only `run_code` is callable directly', info: { code: 'UNKNOWN_TOOL' } } },
+      hasNative: true, expected: 'report', calls: ['ptc_run', 'run_code'] },
+    { first: missingToolResult('run_code'), hasNative: false, expected: /PTCWork.*ptc_run/, calls: ['run_code'] },
+    { first: missingToolResult('read'), hasNative: true, expected: /unknown tool "read"/, calls: ['ptc_run'] },
+    { first: { isError: true, error: { message: 'Tool access denied', info: { code: 'TOOL_ACCESS_DENIED' } } },
+      hasNative: true, expected: /Tool access denied/, calls: ['ptc_run'] },
+    { first: { isError: true, error: { message: 'The saved PTC script revision changed.' } },
+      hasNative: true, expected: /revision changed/, calls: ['ptc_run'] },
+  ]) {
+    const calls = [];
+    const agent = { ctx: { get: () => ({
+      executable(name, scope) {
+        assert.equal(name, 'ptc_run');
+        assert.equal(scope, agent);
+        return hasNative ? { name } : undefined;
+      },
+      async execute(batch) {
+        assert.equal(batch.agent, agent);
+        assert.equal(batch.signal, signal);
+        const [call] = batch.calls;
+        assert.deepEqual(JSON.parse(call.arguments), {
+          script: 'brief', project: 'project', expectedRevision: 'rev', description: 'Generate brief',
+        });
+        assert.ok(calls.every(({ id }) => id !== call.id));
+        calls.push(call);
+        const result = calls.length === 1 ? first : scriptOutput('report');
+        return { results: [{ callId: call.id, result }] };
+      },
+    }) } };
+    const result = prepare(agent, { name: 'brief' }).run(signal);
+    if (typeof expected === 'string') assert.equal(await result, expected);
+    else await assert.rejects(result, expected);
+    assert.deepEqual(calls.map(({ name }) => name), expectedCalls);
+  }
 });
 
 test('a script-only alarm settles without a model round', async (t) => {
@@ -182,7 +229,7 @@ test('a busy wake retries only the Agent stage and keeps the script result acros
   assert.equal(executions, 1);
 });
 
-test('independent scripts use an isolated Agent with the source preset and policies', async (t) => {
+test('independent Native scripts use an isolated Agent with the source preset and policies', async (t) => {
   const dataDir = await mkdtemp(join(tmpdir(), 'scheduled-ptc-independent-'));
   t.after(() => rm(dataDir, { recursive: true, force: true }));
   const { store } = await ProactiveStore.load(dataDir);
@@ -190,11 +237,13 @@ test('independent scripts use an isolated Agent with the source preset and polic
   const events = [{ type: 'sandbox/mode', data: { mode: 'read-only' } },
     { type: 'working-directory/change', data: { cwd: dataDir } }];
   const source = {
-    session: { id: sessionId, header: { cwd: tmpdir(), agentPreset: 'ptc-preset' }, events },
+    session: { id: sessionId, header: { cwd: tmpdir(), agentPreset: 'native-preset' }, events },
     runMaintenance: () => assert.fail('the busy source must never be claimed'),
   };
   const currentPreset = [];
   const workerEvents = [];
+  const calls = [];
+  const guardScopes = [];
   let guard;
   let mirror;
   let disposed = false;
@@ -202,11 +251,20 @@ test('independent scripts use an isolated Agent with the source preset and polic
     on(name, callback) { if (name === 'session/event') mirror = callback; },
     get: () => ({
       guard: (callback) => { guard = callback; },
-      executable: (name, agent) => agent === source && name === 'read',
-      checkGuards: () => undefined,
+      executable: (name, agent) => (agent === source && name === 'read') || name === 'ptc_run',
+      checkGuards: ({ name, agent }) => { guardScopes.push({ name, agent }); },
+      async execute(batch) {
+        assert.equal(batch.agent, worker);
+        const [call] = batch.calls;
+        calls.push(call.name);
+        assert.equal(guard({ ...call, agent: worker }), undefined);
+        const result = call.name === 'ptc_run' ? scriptOutput('script ran') : missingToolResult(call.name);
+        return { results: [{ callId: call.id, result }] };
+      },
     }),
   };
   const worker = {
+    ctx: agentCtx,
     session: {
       header: {},
       requestHeader() {},
@@ -224,23 +282,22 @@ test('independent scripts use an isolated Agent with the source preset and polic
       get: (id) => id === sessionId ? source : undefined,
       create: async ({ sessionId: id, meta, setup }) => {
         assert.notEqual(id, sessionId);
-        assert.deepEqual(meta, { parentSession: sessionId, cwd: tmpdir(), agentPreset: 'ptc-preset', origin: 'subagent' });
+        assert.deepEqual(meta, { parentSession: sessionId, cwd: tmpdir(), agentPreset: 'native-preset', origin: 'subagent' });
         worker.session.header = meta;
         await setup(agentCtx, worker);
         return { agent: worker, dispose: async () => { disposed = true; } };
       },
     },
     agentPresets: { mount: async (_ctx, id) => { currentPreset.push(id); } },
-    ptc: { prepare: (agent) => {
-      assert.equal(agent, worker);
-      return { revision: 'r', run: async () => 'script ran' };
-    } },
+    ptc: scheduledPtcIntegration({ get: () => savedLibrary }),
   });
   assert.equal((await driver.fire(alarm)).outcome, 'ok');
-  assert.deepEqual(currentPreset, ['ptc-preset']);
+  assert.deepEqual(calls, ['ptc_run']);
+  assert.deepEqual(currentPreset, ['native-preset']);
   assert.deepEqual(workerEvents, events);
   assert.equal(guard({ name: 'read' }), undefined);
   assert.match(guard({ name: 'write' }), /does not permit/);
+  assert.deepEqual(guardScopes, [{ name: 'ptc_run', agent: source }, { name: 'read', agent: source }]);
   mirror(source.session, { type: 'sandbox/mode', data: { mode: 'workspace-write' } });
   assert.deepEqual(workerEvents.at(-1).data, { mode: 'workspace-write' });
   assert.equal(disposed, true);

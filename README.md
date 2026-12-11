@@ -12,7 +12,7 @@
 npm ci
 npm run build
 npm pack
-dsh plugin --profile web add ./dsh-multiple-connect-1.1.4.tgz
+dsh plugin --profile web add ./dsh-multiple-connect-1.1.5.tgz
 ```
 
 重新启动 DSH 后，在「设置 → DSH-MultipleConnect → 通用设置」打开主对话、配置连接模式。若曾安装旧 IM 插件，先在同一 profile 中停用旧插件，避免两个宿主连接同一个机器人。原渠道沿用已有配置及凭据存储，新的连接模式与发送授权独立保存，默认全部外连、禁用工具发送和自动推送。已有 DSH 会话仍可以从原工作区访问。
@@ -45,7 +45,7 @@ OneBot、飞书、QQ 官方机器人、微信 iLink 和 Telegram 收到附件时
 
 在 DSH「主动唤醒」设置中管理一次性闹钟、周期闹钟、Cron、文件时间表、免打扰和历史。主对话中创建且省略目标的原地唤醒闹钟跟随当前主对话。
 
-在 DSH `0.2.2-rc.5` 的同一 profile 安装并启用 [PTCWork v0.2.1](https://github.com/Lin928rain/DSH-PTCWork/releases/tag/v0.2.1) 或兼容版本后，闹钟可以选择「唤醒 Agent」「仅运行 PTC 脚本」或「先运行 PTC 脚本，再唤醒 Agent」。脚本模式的目标会话预设需要启用 PTCWork 执行器。脚本使用目标会话的工作目录和工具权限，运行历史记录所用版本、结果摘要或错误。组合任务在脚本成功后才唤醒 Agent。
+在 DSH `0.2.2-rc.5` 的同一 profile 安装并启用 [PTCWork v0.2.1](https://github.com/Lin928rain/DSH-PTCWork/releases/tag/v0.2.1) 或兼容版本后，闹钟可以选择「唤醒 Agent」「仅运行 PTC 脚本」或「先运行 PTC 脚本，再唤醒 Agent」。脚本模式支持 PTCWork 执行器，也支持加载了 `dsh-ptcwork/native` 的 Native 预设（需要 [PTCWork v0.2.2](https://github.com/Lin928rain/DSH-PTCWork/releases/tag/v0.2.2) 或兼容版本）。脚本使用目标会话的工作目录和工具权限，运行历史记录所用版本、结果摘要或错误。组合任务在脚本成功后才唤醒 Agent。
 
 工具 `proactive_set`、`proactive_update` 和文件时间表支持 `execution_mode`（`agent`、`script` 或 `script_then_agent`）、`ptc_script` 和可选的 `ptc_project`。省略项目时使用目标会话的项目。纯脚本任务可省略 `prompt`。
 
