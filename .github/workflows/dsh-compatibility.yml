@@ -32,7 +32,7 @@ jobs:
       - name: Install package in a clean DSH profile
         run: |
           export DSH_HOME="$RUNNER_TEMP/dsh-home"
-          npm install --prefix "$RUNNER_TEMP/cli" "@deepseek-ai/dsh@$DSH_VERSION"
+          npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/cli" pnpm@11.25.0 "@deepseek-ai/dsh@$DSH_VERSION"
           export PATH="$RUNNER_TEMP/cli/node_modules/.bin:$PATH"
           archive=$(npm pack --silent)
           dsh plugin --profile web add "$PWD/$archive"
