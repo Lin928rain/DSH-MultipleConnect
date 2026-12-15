@@ -455,7 +455,8 @@ export class WakeDriver {
           if (execution.name === "run_code") return;
           const live = this.deps.agents.get(sessionId);
           if (!live) return;
-          if (!tools.executable(execution.name, live)) return "The target session does not permit this tool.";
+          if (!tools.get(execution.name, live)
+            && !live.ctx?.get("ptcWorkLibrary")?.hasBinding?.(live, execution.name)) return "The target session does not permit this tool.";
           return tools.checkGuards({ ...execution, agent: live });
         });
       },

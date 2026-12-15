@@ -6,6 +6,12 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-15
+
+- 适配 DeepSeek Harness 0.3.0-rc.2，更新工作区依赖、模型目录、Cordis 根上下文和定时脚本的工具权限检查。
+- PTC 附件按父调用令牌关联。定时脚本搭配 PTCWork 2.0.0 使用。收件箱、渠道配置和凭据存储格式保持不变。
+- Requires DSH 0.3.0-rc.2. Use v1.1.5 on the previous DSH line. See TESTING.md for scope and limitations.
+
 ### Added / 新增
 
 - 拟人化新增**过程进度提示开关（progressStatus，默认开启）**：处理任务时显示中间状态气泡（如"正在处理…""正在使用工具…""正在整理结果…"）。关闭后不再发送占位气泡与中间进度文案，回复直达，流式文本仍正常逐字显示。**与 message_break 同时开启时**，关闭此项会连带跳过占位流（分段直接逐条发送，消除占位气泡与分段消息的内容重复）；纯流式时以"懒建流"模式延迟到首条真实文本才创建消息，不发占位。支持所有聊天渠道（QQ/微信本就无中间进度，AI Office 任务进度不受影响）。支持每机器人覆盖，改设置下一条消息即生效，无需重启。

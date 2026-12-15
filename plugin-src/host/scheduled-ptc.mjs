@@ -16,7 +16,7 @@ export function scheduledPtcIntegration(ctx) {
     catalog: () => library()?.catalog(),
     prepare(agent, script) {
       const provider = library();
-      if (!provider) throw new Error('Scheduled scripts require DSH-PTCWork 0.2.1 or later in this profile.');
+      if (!provider) throw new Error('Scheduled scripts require DSH-PTCWork 2.0.0 or later in this profile.');
       const saved = provider.resolve(agent, script.project, script.name);
       return {
         revision: saved.revision,
@@ -36,7 +36,7 @@ export function scheduledPtcIntegration(ctx) {
             if (!result) throw new Error('PTC executor returned no result.');
             return result;
           }
-          let name = tools.executable('ptc_run', agent) ? 'ptc_run' : 'run_code';
+          let name = tools.get('ptc_run', agent) ? 'ptc_run' : 'run_code';
           let result = await execute(name);
           // A registered ptc_run can be visible to a PTC preset yet unavailable
           // as a top-level call. Retry only when the outer tool was not dispatched.
@@ -45,7 +45,7 @@ export function scheduledPtcIntegration(ctx) {
             result = await execute(name);
           }
           if (missingTool(result, name)) {
-            throw new Error('The target session preset must use the DSH-PTCWork executor or enable ptc_run from DSH-PTCWork 0.2.2 or later.');
+            throw new Error('The target session preset must use the DSH-PTCWork executor or enable ptc_run from DSH-PTCWork 2.0.0 or later.');
           }
           if (result.isError) throw new Error(result.error.message.slice(0, 4000));
           return result.content.filter((part) => part.type === 'text').map((part) => part.text).join('\n').slice(0, 4000);

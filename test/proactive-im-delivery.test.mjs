@@ -102,7 +102,7 @@ test('the scheduled runner goes through the scoped host executor without a model
   const signal = new AbortController().signal;
   const { prepare } = scheduledPtcIntegration({ get: () => savedLibrary });
   const agent = { ctx: { get: () => ({
-    executable(name, scope) {
+    get(name, scope) {
       assert.equal(name, 'ptc_run');
       assert.equal(scope, agent);
     },
@@ -136,7 +136,7 @@ test('the scheduled runner uses the scoped Native entry and only falls back when
   ]) {
     const calls = [];
     const agent = { ctx: { get: () => ({
-      executable(name, scope) {
+      get(name, scope) {
         assert.equal(name, 'ptc_run');
         assert.equal(scope, agent);
         return hasNative ? { name } : undefined;
@@ -251,7 +251,7 @@ test('independent Native scripts use an isolated Agent with the source preset an
     on(name, callback) { if (name === 'session/event') mirror = callback; },
     get: () => ({
       guard: (callback) => { guard = callback; },
-      executable: (name, agent) => (agent === source && name === 'read') || name === 'ptc_run',
+      get: (name, agent) => (agent === source && name === 'read') || name === 'ptc_run',
       checkGuards: ({ name, agent }) => { guardScopes.push({ name, agent }); },
       async execute(batch) {
         assert.equal(batch.agent, worker);

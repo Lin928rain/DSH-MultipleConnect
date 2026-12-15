@@ -279,7 +279,7 @@ export function createSessionSyncCoordinator({ deliveryService, logger = console
 
 export function installSessionSyncCoordinator(ctx, deliveryService, {
   logger = console,
-  inputScope = ctx?.root ?? ctx,
+  inputScope = ctx?.[Symbol.for('cordis.root')] ?? ctx?.root ?? ctx,
 } = {}) {
   if (typeof ctx?.on !== 'function') {
     throw new TypeError('Session sync requires Host session events');

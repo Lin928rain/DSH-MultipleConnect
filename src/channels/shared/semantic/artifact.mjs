@@ -758,7 +758,7 @@ export function createOutboundArtifactTool({ registry = outboundArtifactRegistry
         return;
       }
       if (exec.parent === undefined) registry.commit(artifact);
-      else appendPending(exec.parent, artifact);
+      else appendPending(exec.parent.token ?? exec.parent, artifact);
       return;
     }
     const pending = pendingByParent.get(exec?.token);
@@ -769,7 +769,7 @@ export function createOutboundArtifactTool({ registry = outboundArtifactRegistry
       return;
     }
     if (exec.parent !== undefined) {
-      for (const artifact of pending.artifacts) appendPending(exec.parent, artifact);
+      for (const artifact of pending.artifacts) appendPending(exec.parent.token ?? exec.parent, artifact);
       return;
     }
     for (const artifact of pending.artifacts) registry.commit(artifact);

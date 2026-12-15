@@ -153,7 +153,7 @@ test('modern adapter maps the narrow legacy API without changing HarnessClient',
           }],
         };
       }
-      if (endpoint === 'session/modelCatalog') return catalog;
+      if (endpoint === 'models/catalog') return catalog;
       if (endpoint === 'session/page') {
         pageCalls += 1;
         return {

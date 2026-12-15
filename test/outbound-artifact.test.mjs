@@ -253,7 +253,7 @@ test('Code Mode waits for the outer execution result before delivery', async (t)
   const tool = createOutboundArtifactTool({ registry: fx.registry });
   const rootToken = Symbol('root');
   const nested = execution(fx.agent, 'nested', {
-    parent: rootToken,
+    parent: { token: rootToken, host: undefined },
     rootCallId: 'root-call',
   });
 

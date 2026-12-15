@@ -102,7 +102,7 @@ export function installTriggeredReplyDelivery(ctx, { main, wakeDelivery, isInbox
     if (event.type === 'turn/start' || event.type === 'turn/end') directTurns.delete(session);
     if (isAppendedInput(event)) {
       const source = event.data?.source ?? event.data?.message?.source;
-      if (hasDshImInputOrigin(ctx.root ?? ctx, source?.rpcId, sessionId)) directTurns.add(session);
+      if (hasDshImInputOrigin(ctx?.[Symbol.for('cordis.root')] ?? ctx?.root ?? ctx, source?.rpcId, sessionId)) directTurns.add(session);
     }
     if (main.current()?.sessionId !== sessionId) return;
     if (event.type === 'turn/start') {
