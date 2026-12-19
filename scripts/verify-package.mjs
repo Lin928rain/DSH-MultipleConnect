@@ -27,7 +27,7 @@ const { dsh: dshRange, dshReleases } = manifest.dsh.compatibility;
 assert.equal(manifest.engines.dsh, dshRange);
 assert.ok(semver.validRange(dshRange), 'Declare a valid Host version range');
 for (const [version, status] of Object.entries(dshReleases)) {
-  assert.equal(semver.satisfies(version, dshRange), status === 'compatible',
+  assert.equal(semver.satisfies(version, dshRange, { includePrerelease: true }), status === 'compatible',
     'Host install check and compatibility table disagree for ' + version);
 }
 for (const name of hostLibraries) {

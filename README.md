@@ -1,10 +1,12 @@
 # DSH-MultipleConnect
 
+**兼容范围** 从 DSH `0.3.0-rc.2` 起，支持同一 0.3.x 系列的后续 RC、正式版和补丁版。当前验证版本为 `0.3.0-rc.4`。未来版本可能改变接口，请参考 [每日兼容性检查](https://github.com/Lin928rain/DSH-MultipleConnect/actions/workflows/dsh-compatibility.yml)。0.4.0 及其预发布版需要重新验证。
+
 把多个消息平台接入 DeepSeek Harness。内连消息共享一个主对话，外连消息进入持久化收件箱。项目基于 [dsh-im-humanize](https://github.com/john-walks-slow/dsh-im-humanize)，并内置 [dsh-proactive](https://github.com/john-walks-slow/dsh-proactive)。
 
 ## 构建与安装
 
-2.0.0 支持 DSH Web 和桌面端 `0.3.0-rc.2`。旧版 DSH 请使用 v1.1.5。桌面端可在插件页用本仓库地址安装，也可从 [GitHub Release](https://github.com/Lin928rain/DSH-MultipleConnect/releases/latest) 下载安装包。
+2.0.1 支持 DSH Web 和桌面端 `0.3.x`。旧版 DSH 请使用 v1.1.5。桌面端可在插件页用本仓库地址安装，也可从 [GitHub Release](https://github.com/Lin928rain/DSH-MultipleConnect/releases/latest) 下载安装包。
 
 本地构建需要 Node.js 24.22.3（24.x）或 26.13.1 以上。Web 版可使用以下命令安装。
 
@@ -12,7 +14,7 @@
 npm ci
 npm run build
 npm pack
-dsh plugin --profile web add ./dsh-multiple-connect-2.0.0.tgz
+dsh plugin --profile web add ./dsh-multiple-connect-2.0.1.tgz
 ```
 
 重新启动 DSH 后，在「设置 → DSH-MultipleConnect → 通用设置」打开主对话、配置连接模式。若曾安装旧 IM 插件，先在同一 profile 中停用旧插件，避免两个宿主连接同一个机器人。原渠道沿用已有配置及凭据存储，新的连接模式与发送授权独立保存，默认全部外连、禁用工具发送和自动推送。已有 DSH 会话仍可以从原工作区访问。
@@ -45,7 +47,7 @@ OneBot、飞书、QQ 官方机器人、微信 iLink 和 Telegram 收到附件时
 
 在 DSH「主动唤醒」设置中管理一次性闹钟、周期闹钟、Cron、文件时间表、免打扰和历史。主对话中创建且省略目标的原地唤醒闹钟跟随当前主对话。
 
-在 DSH `0.3.0-rc.2` 的同一 profile 安装并启用 [PTCWork v2.0.0](https://github.com/Lin928rain/DSH-PTCWork/releases/tag/v2.0.0) 或兼容版本后，闹钟可以选择「唤醒 Agent」「仅运行 PTC 脚本」或「先运行 PTC 脚本，再唤醒 Agent」。脚本模式支持 PTCWork 执行器，也支持加载了 `dsh-ptcwork/native` 的 Native 预设（需要 [PTCWork v2.0.0](https://github.com/Lin928rain/DSH-PTCWork/releases/tag/v2.0.0) 或兼容版本）。脚本使用目标会话的工作目录和工具权限，运行历史记录所用版本、结果摘要或错误。组合任务在脚本成功后才唤醒 Agent。
+在 DSH `0.3.x` 的同一 profile 安装并启用 [PTCWork v2.0.1](https://github.com/Lin928rain/DSH-PTCWork/releases/tag/v2.0.1) 或兼容版本后，闹钟可以选择「唤醒 Agent」「仅运行 PTC 脚本」或「先运行 PTC 脚本，再唤醒 Agent」。脚本模式支持 PTCWork 执行器，也支持加载了 `dsh-ptcwork/native` 的 Native 预设（需要 [PTCWork v2.0.1](https://github.com/Lin928rain/DSH-PTCWork/releases/tag/v2.0.1) 或兼容版本）。脚本使用目标会话的工作目录和工具权限，运行历史记录所用版本、结果摘要或错误。组合任务在脚本成功后才唤醒 Agent。
 
 工具 `proactive_set`、`proactive_update` 和文件时间表支持 `execution_mode`（`agent`、`script` 或 `script_then_agent`）、`ptc_script` 和可选的 `ptc_project`。省略项目时使用目标会话的项目。纯脚本任务可省略 `prompt`。
 

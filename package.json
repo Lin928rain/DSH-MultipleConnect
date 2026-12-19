@@ -1,6 +1,6 @@
 {
   "name": "dsh-multiple-connect",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "icon": "./assets/logo-plugin-message-link-gradient.webp",
   "description": "Connect messaging platforms to a shared DeepSeek Harness conversation and a persistent external inbox.",
   "keywords": [
@@ -75,9 +75,11 @@
       "platform": "web"
     },
     "compatibility": {
-      "dsh": "0.3.0-rc.2",
+      "dsh": ">=0.3.0-rc.2 <0.4.0-0",
       "dshReleases": {
-        "0.3.0-rc.2": "compatible"
+        "0.3.0-rc.2": "compatible",
+        "0.3.0-rc.3": "compatible",
+        "0.3.0-rc.4": "compatible"
       },
       "profiles": [
         "web",
@@ -92,7 +94,7 @@
   },
   "engines": {
     "node": "^24.22.3 || >=26.13.1",
-    "dsh": "0.3.0-rc.2"
+    "dsh": ">=0.3.0-rc.2 <0.4.0-0"
   },
   "dependencies": {
     "@deepseek-ai/schemastery": "3.18.5",
@@ -109,10 +111,10 @@
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "~4.2.0",
-    "@deepseek-ai/dsh-agent": "0.3.0-rc.2",
-    "@deepseek-ai/dsh-llm": "0.3.0-rc.2",
-    "@deepseek-ai/dsh-session": "0.3.0-rc.2",
-    "@deepseek-ai/dsh-tools": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-agent": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-session": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.4",
     "@larksuiteoapi/node-sdk": "1.73.0",
     "@whiskeysockets/baileys": "7.0.0-rc14",
     "esbuild": "0.25.9",
@@ -132,9 +134,9 @@
     "sharp": "0.35.5"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-agent": "0.3.0-rc.2",
-    "@deepseek-ai/dsh-llm": "0.3.0-rc.2",
-    "@deepseek-ai/dsh-session": "0.3.0-rc.2",
-    "@deepseek-ai/dsh-tools": "0.3.0-rc.2"
+    "@deepseek-ai/dsh-agent": ">=0.3.0-rc.2 <0.4.0-0",
+    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.2 <0.4.0-0",
+    "@deepseek-ai/dsh-session": ">=0.3.0-rc.2 <0.4.0-0",
+    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.2 <0.4.0-0"
   }
 }

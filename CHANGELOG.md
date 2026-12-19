@@ -6,6 +6,14 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+## 2.0.1
+
+适配 DSH **0.3.0-rc.4**。
+
+- 从 0.3.0-rc.2 起，允许后续 0.3.x 版本安装，包括 RC、正式版和补丁版。0.4.0 及其预发布版需要重新验证。
+- 每日工作流按 DSH 的版本范围规则检测最新发行版并验证安装。允许安装的未来版本仍可能有接口变动。
+- 更新宿主依赖和打包检查。消息路由、存储格式和定时任务配置保持不变。
+
 ## [2.0.0] - 2026-12-15
 
 - 适配 DeepSeek Harness 0.3.0-rc.2，更新工作区依赖、模型目录、Cordis 根上下文和定时脚本的工具权限检查。

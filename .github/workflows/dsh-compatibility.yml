@@ -1,7 +1,7 @@
 name: DSH compatibility
 on:
   push:
-    branches: [main, upgrade/dsh-0.3]
+    branches: [main, compat/0.3.x, upgrade/dsh-0.3]
   workflow_dispatch:
   schedule:
     - cron: '17 3 * * *'
@@ -27,7 +27,15 @@ jobs:
           [[ "$tag" =~ ^dsh-v[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9.]+)?$ ]]
           echo "DSH_VERSION=${tag#dsh-v}" >> "$GITHUB_ENV"
           echo "Upstream $tag · target $(node -p 'require("./package.json").engines.dsh')" >> "$GITHUB_STEP_SUMMARY"
-      - run: npm ci
+      - name: Install dependencies for the selected DSH version
+        run: |
+          if [[ "$DSH_VERSION" == "$(node -p 'require("./package.json").devDependencies["@deepseek-ai/dsh-tools"]')" ]]; then
+            npm ci
+          else
+            npm install --no-save --package-lock=false --no-audit --no-fund "@deepseek-ai/dsh-agent@$DSH_VERSION" "@deepseek-ai/dsh-llm@$DSH_VERSION" "@deepseek-ai/dsh-session@$DSH_VERSION" "@deepseek-ai/dsh-tools@$DSH_VERSION"
+          fi
+      - name: Check declared compatibility with DSH prerelease semantics
+        run: node --test test/dsh-range.test.mjs
       - run: npm run check
       - name: Install package in a clean DSH profile
         run: |
@@ -37,5 +45,4 @@ jobs:
           archive=$(npm pack --silent)
           dsh plugin --profile web add "$PWD/$archive"
           dsh web --dump-config > web.yml && grep -F "name: dsh-multiple-connect" web.yml
-          test "$DSH_VERSION" = "$(node -p 'require("./package.json").engines.dsh')"
           echo 'Package checks and profile composition passed.' >> "$GITHUB_STEP_SUMMARY"
