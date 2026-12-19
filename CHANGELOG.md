@@ -6,6 +6,10 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+## 2.1.0
+
+- 新增插件市场检查更新入口。使用 DSH 官方插件管理器，安装前复查来源、版本和固定提交。
+
 ## 2.0.1
 
 适配 DSH **0.3.0-rc.4**。

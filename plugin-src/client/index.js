@@ -1,3 +1,4 @@
+import { makeUpdatePanel } from '../../update-panel.mjs';
 import { ChannelRoutingSettings, CONNECT_RPC, MultipleConnectSettings, SnowlumaSettings } from './multiple-connect-settings.js';
 import { callManagementRpc } from '../management-rpc.mjs';
 import * as React from 'react';
@@ -223,7 +224,9 @@ export function LoopbackRecoveryNotice({ recovery, onNavigate = replacePageLocat
   }, '使用 localhost 重新打开'));
 }
 
+const Updates = makeUpdatePanel(React, { name: manifest.name, version: manifest.version, repo: 'DSH-MultipleConnect' });
 export function IMSettingsTab({
+  updateContext,
   dingtalkRpcCall,
   discordRpcCall,
   feishuRpcCall,
@@ -386,6 +389,7 @@ export function IMSettingsTab({
         globalSettingsSelected
           ? h('div', { className: 'dim-globalSettingsStack' },
               h(MultipleConnectSettings, { rpc: connectRpcCall, openSession: openMainSession }),
+              updateContext && h(Updates, { ctx: updateContext }),
               h(GlobalSettingsPanel, { rpcCall: rpcCalls.globalSettingsRpcCall }),
               h(HumanizeSettingsPanel, { rpcCall: rpcCalls.humanizeRpcCall }),
             )
@@ -528,6 +532,7 @@ export function apply(ctx) {
   });
 
   const panelDependencies = {
+    updateContext: ctx,
     dingtalkRpcCall,
     discordRpcCall,
     feishuRpcCall,

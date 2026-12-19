@@ -1,7 +1,7 @@
 name: DSH compatibility
 on:
   push:
-    branches: [main, compat/0.3.x, upgrade/dsh-0.3]
+    branches: [main, feature/market-updates, compat/0.3.x, upgrade/dsh-0.3]
   workflow_dispatch:
   schedule:
     - cron: '17 3 * * *'
