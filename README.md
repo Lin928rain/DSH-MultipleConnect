@@ -18,7 +18,7 @@ https://raw.githubusercontent.com/Lin928rain/DSH-PluginMarket/main/index.json
 
 ## 构建与安装
 
-2.1.0 支持 DSH Web 和桌面端 `0.3.x`。旧版 DSH 请使用 v1.1.5。桌面端可在插件页用本仓库地址安装，也可从 [GitHub Release](https://github.com/Lin928rain/DSH-MultipleConnect/releases/latest) 下载安装包。
+2.1.1 支持 DSH Web 和桌面端 `0.3.x`。旧版 DSH 请使用 v1.1.5。桌面端可在插件页用本仓库地址安装，也可从 [GitHub Release](https://github.com/Lin928rain/DSH-MultipleConnect/releases/latest) 下载安装包。
 
 本地构建需要 Node.js 24.22.3（24.x）或 26.13.1 以上。Web 版可使用以下命令安装。
 
@@ -26,7 +26,7 @@ https://raw.githubusercontent.com/Lin928rain/DSH-PluginMarket/main/index.json
 npm ci
 npm run build
 npm pack
-dsh plugin --profile web add ./dsh-multiple-connect-2.1.0.tgz
+dsh plugin --profile web add ./dsh-multiple-connect-2.1.1.tgz
 ```
 
 重新启动 DSH 后，在「设置 → DSH-MultipleConnect → 通用设置」打开主对话、配置连接模式。若曾安装旧 IM 插件，先在同一 profile 中停用旧插件，避免两个宿主连接同一个机器人。原渠道沿用已有配置及凭据存储，新的连接模式与发送授权独立保存，默认全部外连、禁用工具发送和自动推送。已有 DSH 会话仍可以从原工作区访问。

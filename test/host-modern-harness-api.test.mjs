@@ -671,7 +671,7 @@ test('modern adapter delegates interactions when a Session exposes no readable e
   assert.deepEqual(question, questionAnswer);
 });
 
-forEachSessionApi('concurrent questions', async (sessionApi) => {
+forEachSessionApi('immediately answered questions', async (sessionApi) => {
   const { events, session } = sessionFixture(sessionApi);
   const eventRecord = (event) => ({ type: 'event', event });
   let fixture;
@@ -695,7 +695,7 @@ forEachSessionApi('concurrent questions', async (sessionApi) => {
             type: 'user/message', seq: 1, time: 1,
             data: { turn: 1, source: { kind: 'user', rpcId }, message: { content: [] } },
           });
-          // The host answers; the IM side is offered the question but stays silent.
+          // An automatic answer settles before IM presentation.
           const raced = await fixture.waterfall('user-questions/request', {
             agent: { id: 'session', session },
             questions: [{
@@ -748,9 +748,8 @@ forEachSessionApi('concurrent questions', async (sessionApi) => {
   await turnTask;
 
   assert.equal(answer, 'answered by the host');
-  assert.equal(interactions.length, 1, 'IM is still offered an active-turn question');
-  assert.equal(resolutions.length, 1, 'the IM pending is retired once the host answers');
-  assert.equal(resolutions[0].outcome, 'cancelled');
+  assert.deepEqual(interactions, []);
+  assert.deepEqual(resolutions, []);
 });
 
 forEachSessionApi('questions answered on IM', async (sessionApi) => {
@@ -877,6 +876,7 @@ forEachSessionApi('questions answered on IM', async (sessionApi) => {
 });
 
 forEachSessionApi('questions answered by the host', async (sessionApi) => {
+  const presented = Promise.withResolvers();
   const { events, session } = sessionFixture(sessionApi);
   const eventRecord = (event) => ({ type: 'event', event });
   let fixture;
@@ -918,7 +918,7 @@ forEachSessionApi('questions answered by the host', async (sessionApi) => {
           const answer = await fixture.waterfall('user-questions/request', request, () => {
             request.signal.addEventListener('abort', () => { questionRetiredByAbort += 1; }, { once: true });
             if (request.signal.aborted) questionRetiredByAbort += 1;
-            return Promise.resolve(hostAnswer);
+            return presented.promise.then(() => hostAnswer);
           });
           assert.deepEqual(answer, hostAnswer);
           append({
@@ -958,7 +958,10 @@ forEachSessionApi('questions answered by the host', async (sessionApi) => {
   const resolutions = [];
   const answer = await client.ask('session', 'ask a question', {
     timeoutMs: 5_000,
-    onInteraction: async (interaction) => { interactions.push(interaction); },
+    onInteraction: async (interaction) => {
+      interactions.push(interaction);
+      presented.resolve();
+    },
     onInteractionResolved: (resolution) => resolutions.push(resolution),
   });
   await turnTask;

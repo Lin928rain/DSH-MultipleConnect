@@ -5824,18 +5824,20 @@ export class FeishuHarnessBridge {
 
   async #interruptQuestionForImage(event, key, pending) {
     if (this.#signal?.aborted || this.#pendingInteractions.get(key) !== pending) return;
-    const question = pending.questions[pending.index];
-    const questionMessageId = pending.questionCardMessageId;
-    const index = pending.index;
     const wasSubmitting = pending.submitting;
     pending.submitting = true;
+    const resolvedText = t('已结束本轮提问，将在当前会话中继续处理图片。');
+    pending.resolvedText = resolvedText;
     try {
       await runControlCommand('/stop', this.#harness, this.#state, key, {
         signal: this.#signal,
         control: { owner: this, key },
       });
     } catch (error) {
-      if (this.#pendingInteractions.get(key) === pending) pending.submitting = wasSubmitting;
+      if (this.#pendingInteractions.get(key) === pending) {
+        pending.submitting = wasSubmitting;
+        pending.resolvedText = undefined;
+      }
       this.#logger.warn?.('[dsh-feishu] could not stop the question turn for an image:', error.message);
       await this.#send(event.message.chat_id,
         t('图片已排队，但暂时无法结束当前提问。请先回答问题或发送 /stop，结束后会继续处理图片。'),
@@ -5843,16 +5845,6 @@ export class FeishuHarnessBridge {
       return;
     }
     await this.#cancelPendingInteraction(key, pending.interactionId);
-    const resolvedText = t('已结束本轮提问，将在当前会话中继续处理图片。');
-    if (questionMessageId) {
-      await this.#patchCardMessage(event.message.chat_id, questionMessageId, questionCard({
-        ...question,
-        interactionId: pending.interactionId,
-        index,
-        total: pending.questions.length,
-        resolvedText,
-      }));
-    }
     await this.#send(event.message.chat_id, resolvedText, { replyTo: event.message.message_id }).catch(() => undefined);
   }
 
@@ -5888,7 +5880,9 @@ export class FeishuHarnessBridge {
         pending.claimedReplyMessageId = null;
       }
       pending.needsPresentation = true;
-      await patchAnsweredCard();
+      const receipt = patchAnsweredCard();
+      pending.questionCardMessageId = null;
+      await receipt;
       try {
         await this.#presentInteraction(pending);
       } catch {
@@ -5920,6 +5914,7 @@ export class FeishuHarnessBridge {
       if (error?.code === 'interaction-not-pending') {
         this.#rememberResolvedInteraction(key, pending);
         this.#clearPendingInteraction(key, pending.interactionId);
+        await this.#closeQuestionCard(pending);
         if (chatId && messageId) {
           await this.#send(chatId, INTERACTION_RESOLVED_TEXT(), { replyTo: messageId }).catch(() => undefined);
         }
@@ -6089,13 +6084,31 @@ export class FeishuHarnessBridge {
     if (resolution?.kind !== 'question' || typeof interactionId !== 'string') return;
     const key = this.#interactionKeys.get(interactionId);
     if (!key) return;
-    const pending = this.#pendingInteractions.get(key);
-    if (pending) this.#rememberResolvedInteraction(key, pending);
-    this.#clearPendingInteraction(key, interactionId);
+    const pending = this.#takePendingInteraction(key, interactionId);
+    if (!pending) return;
+    this.#rememberResolvedInteraction(key, pending);
+    // The local submission writes its own answer receipt after the host accepts it.
+    if (pending.submitting && resolution.outcome === 'answered') return;
+    await this.#closeQuestionCard(pending);
+  }
+
+  async #closeQuestionCard(pending) {
+    const messageId = pending.questionCardMessageId;
+    if (!messageId) return;
+    pending.questionCardMessageId = null;
+    const index = pending.questionCardIndex;
+    await this.#patchCardMessage(pending.chatId, messageId, questionCard({
+      ...pending.questions[index],
+      index,
+      total: pending.questions.length,
+      resolvedText: pending.resolvedText ?? t('此问题已结束，无需回答。'),
+    }));
   }
 
   async #presentInteraction(pending) {
-    const question = pending.questions[pending.index];
+    if (pending.inactive) return;
+    const index = pending.index;
+    const question = pending.questions[index];
     if (!question) return;
     const options = Array.isArray(question?.options) ? question.options : [];
     // Single-choice questions with options render as interactive cards by
@@ -6127,6 +6140,7 @@ export class FeishuHarnessBridge {
         presentedAsCard = true;
         return sent;
       }).catch(async () => {
+        if (pending.inactive) return;
         // Fall back to the plain-text question if the card cannot be sent.
         // If the text send also fails, let the error propagate so the pending
         // question is not marked as presented and the existing retry logic runs.
@@ -6154,7 +6168,11 @@ export class FeishuHarnessBridge {
     if (messageId) {
       pending.questionMessageIds.add(messageId);
       // issue #162：仅卡片路径成功时记录——文本回退产生的消息 id 不参与已答回写。
-      if (presentedAsCard) pending.questionCardMessageId = messageId;
+      if (presentedAsCard) {
+        pending.questionCardMessageId = messageId;
+        pending.questionCardIndex = index;
+        if (pending.inactive) await this.#closeQuestionCard(pending);
+      }
       if (pending.inactive) this.#rememberResolvedInteraction(pending.key, pending);
     }
     pending.needsPresentation = false;
@@ -6227,6 +6245,7 @@ export class FeishuHarnessBridge {
         this.#logger.warn?.('[dsh-feishu] failed to cancel a pending Harness interaction');
       }
     }
+    await this.#closeQuestionCard(pending);
   }
 
   #progressText(update) {

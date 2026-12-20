@@ -492,7 +492,9 @@ class ModernHarnessApi {
     let subscription;
     subscription = new MuxSubscription(signal, () => this.#mux.delete(subscription));
     this.#mux.add(subscription);
-    for (const pending of this.#pendingQuestions.values()) subscription.push(this.#questionFrame(pending));
+    for (const pending of this.#pendingQuestions.values()) {
+      if (pending.published) subscription.push(this.#questionFrame(pending));
+    }
     for (const pending of this.#pendingApprovals.values()) {
       if (pending.broadcast !== false && pending.imAvailable !== false) subscription.push(this.#approvalFrame(pending));
     }
@@ -625,10 +627,12 @@ class ModernHarnessApi {
         sessionId: owner.sessionId,
         questions: request.questions,
         signal: request.signal,
+        published: false,
         settle: (outcome, value) => {
           if (!this.#pendingQuestions.delete(pending.rpcId)) return;
+          clearImmediate(publish);
           request.signal?.removeEventListener('abort', onAbort);
-          this.#broadcast({
+          if (pending.published) this.#broadcast({
             type: 'question/resolved',
             sessionId: pending.sessionId,
             questionRpcId: pending.rpcId,
@@ -643,7 +647,11 @@ class ModernHarnessApi {
       ));
       this.#pendingQuestions.set(pending.rpcId, pending);
       request.signal?.addEventListener('abort', onAbort, { once: true });
-      this.#broadcast(this.#questionFrame(pending).payload, pending.rpcId);
+      // Let immediate host answers settle before exposing the question to IM.
+      const publish = setImmediate(() => {
+        pending.published = true;
+        this.#broadcast(this.#questionFrame(pending).payload, pending.rpcId);
+      });
     });
     return {
       promise,

@@ -6,6 +6,10 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+## 2.1.1
+
+- 宿主立即回答的问题会跳过 IM 投递。已发到飞书的问题在其他客户端回答或取消后会更新为结束状态，移除操作按钮。
+
 ## 2.1.0
 
 - 新增插件市场检查更新入口。使用 DSH 官方插件管理器，安装前复查来源、版本和固定提交。

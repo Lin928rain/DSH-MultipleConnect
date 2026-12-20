@@ -2575,6 +2575,53 @@ test('a single-choice question is presented as a card with option buttons by def
   });
 });
 
+for (const phase of ['during send', 'after send']) {
+  test('a Feishu question resolved ' + phase + ' closes the original card once', async () => {
+    const fixture = stateFixture([['p2p:ou_user', 'session-closed']]);
+    const sending = deferred();
+    const release = deferred();
+    const patches = [];
+    const bridge = new FeishuHarnessBridge({
+      client: cardClient(async (message) => {
+        if (message.msgType !== 'interactive') return;
+        sending.resolve();
+        await release.promise;
+      }, async (request) => { patches.push(request); }),
+      harness: {
+        sessionExists: async () => true,
+        async ask(sessionId, _text, options) {
+          const identity = { kind: 'question', sessionId, interactionId: 'close-me' };
+          const presented = options.onInteraction({
+            ...identity, rpcId: 'close-me',
+            payload: { type: 'question/requested', sessionId, questions: [{
+              id: 'app', question: 'Microsoft Edge', options: [{ label: 'Allow' }, { label: 'Deny' }],
+            }] },
+            respond: async () => assert.fail('unexpected IM answer'),
+          });
+          await sending.promise;
+          if (phase === 'after send') {
+            release.resolve();
+            await presented;
+          }
+          await options.onInteractionResolved({ ...identity, outcome: 'cancelled' });
+          release.resolve();
+          await presented;
+          await options.onInteractionResolved({ ...identity, outcome: 'cancelled' });
+          return 'done';
+        },
+      },
+      state: fixture.state, status: bridgeStatus(), allowedSenderOpenIds: new Set(['ou_user']),
+    });
+    await bridge.accept(event('close-start', 'ask'));
+    assert.equal(patches.length, 1);
+    assert.equal(patches[0].path.message_id, 'om_card_1');
+    const card = JSON.parse(patches[0].data.content);
+    assert.match(card.header.title.content, /提问已结束/);
+    assert.match(patches[0].data.content, /Microsoft Edge/);
+    assert.deepEqual(buttonsFromCard(card), []);
+  });
+}
+
 test('an interaction card falls back to plain text when the card send fails', async () => {
   const fixture = stateFixture([['p2p:ou_user', 'session-approval-fallback']]);
   const sent = [];
